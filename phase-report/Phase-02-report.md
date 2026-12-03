@@ -118,7 +118,7 @@ How the policies are built:
 ![accuracy vs latency](../results/phase_2/frontier_latency.png)
 
 **Observations:**
-1. **There is room to save.** The oracle matches always-large's accuracy (84.3% vs 83.5%) at about **25% of the hosted cost**, because 58% of prompts are already answered correctly by the 1.5B model. This gap is the target for Phase 3.
+1. **There is room to save.** The oracle matches always-large's accuracy (84.3% vs 83.5%) at about **25% of the hosted cost**, because the 1.5B model already answers 41% of prompts correctly and the 7B model is the cheapest correct tier for a further 19%. This gap is the target for Phase 3.
 2. **The escalation tax is visible already.** A cascade pays for the rejected small attempt. At τ = −0.103 it escalates 75% of prompts, and 43% of its total latency is wasted small-model time. This is the effect C1 measures in Phase 3.
 3. **On this laptop the 7B is slow.** It is about 4× slower than the hosted model and less accurate, so the medium tier is only worth using where it is clearly right. The plan keeps it mainly as the verifier for P5.
 
