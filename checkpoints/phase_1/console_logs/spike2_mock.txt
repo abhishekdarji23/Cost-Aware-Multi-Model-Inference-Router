@@ -1,0 +1,32 @@
+[92m────────────────────────────── [0m[1;36mSpike S2: hosted tier, idempotent cache, spend cap [0m[1;36m([0m[1;36mMOCK[0m[1;36m)[0m[92m ───────────────────────────────[0m
+Model: mock/large | mode: MOCK | cap $[1;36m0.05[0m
+[3m                                            Pass 1                                            [0m
+┏━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━┓
+┃[1m [0m[1mprompt[0m[1m [0m┃[1m [0m[1msource  [0m[1m [0m┃[1m [0m[1mlatency ms[0m[1m [0m┃[1m [0m[1mtokens in/out[0m[1m [0m┃[1m [0m[1mcost $  [0m[1m [0m┃[1m [0m[1mlog-probs?[0m[1m [0m┃[1m [0m[1moutput           [0m[1m [0m┃
+┡━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━┩
+│ s2_p01 │ API call │ 1629.5     │ 20/4          │ 0.000000 │ yes        │ 'D (mock answer)' │
+│ s2_p02 │ API call │ 1.1        │ 22/4          │ 0.000000 │ yes        │ 'D (mock answer)' │
+│ s2_p03 │ API call │ 1.0        │ 17/4          │ 0.000000 │ yes        │ 'A (mock answer)' │
+│ s2_p04 │ API call │ 0.9        │ 25/4          │ 0.000000 │ yes        │ 'D (mock answer)' │
+│ s2_p05 │ API call │ 0.9        │ 14/4          │ 0.000000 │ yes        │ 'B (mock answer)' │
+└────────┴──────────┴────────────┴───────────────┴──────────┴────────────┴───────────────────┘
+Pass [1;36m1[0m: spend $[1;36m0.000000[0m, new rows [1;36m5[0m
+[3m                                            Pass 2                                             [0m
+┏━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━┓
+┃[1m [0m[1mprompt[0m[1m [0m┃[1m [0m[1msource   [0m[1m [0m┃[1m [0m[1mlatency ms[0m[1m [0m┃[1m [0m[1mtokens in/out[0m[1m [0m┃[1m [0m[1mcost $  [0m[1m [0m┃[1m [0m[1mlog-probs?[0m[1m [0m┃[1m [0m[1moutput           [0m[1m [0m┃
+┡━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━┩
+│ s2_p01 │ cache HIT │ 0.5        │ 20/4          │ 0.000000 │ yes        │ 'D (mock answer)' │
+│ s2_p02 │ cache HIT │ 0.4        │ 22/4          │ 0.000000 │ yes        │ 'D (mock answer)' │
+│ s2_p03 │ cache HIT │ 0.3        │ 17/4          │ 0.000000 │ yes        │ 'A (mock answer)' │
+│ s2_p04 │ cache HIT │ 0.3        │ 25/4          │ 0.000000 │ yes        │ 'D (mock answer)' │
+│ s2_p05 │ cache HIT │ 0.3        │ 14/4          │ 0.000000 │ yes        │ 'B (mock answer)' │
+└────────┴───────────┴────────────┴───────────────┴──────────┴────────────┴───────────────────┘
+Pass [1;36m2[0m: spend $[1;36m0.000000[0m, new rows [1;36m0[0m
+
+Mode: MOCK [1m([0mmechanics only; no real price/latency[1m)[0m
+Model: mock/large
+Pass [1;36m1[0m spend: $[1;36m0.000000[0m [1m([0mcap $[1;36m0.05[0m[1m)[0m; new rows: [1;36m5[0m
+Pass [1;36m2[0m spend: $[1;36m0.000000[0m; new rows: [1;36m0[0m [1m([0mmust be [1;36m0[0m[1m)[0m
+Log-probs returned by provider: [3;92mTrue[0m
+Empty outputs: [1;36m0[0m/[1;36m5[0m
+Result: PASSED

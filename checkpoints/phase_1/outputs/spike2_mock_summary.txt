@@ -1,0 +1,17 @@
+================================================================================
+CAMIR PHASE 1 CHECKPOINT: SPIKE2_MOCK_SUMMARY
+================================================================================
+Timestamp (UTC): 2026-12-03 04:06:50 UTC
+Hardware:        Apple M4 (10 cores, 16.0GB)
+Thermal State:   nominal
+--------------------------------------------------------------------------------
+METADATA & PARAMETERS:
+  mock: True
+================================================================================
+Mode: MOCK (mechanics only; no real price/latency)
+Model: mock/large
+Pass 1 spend: $0.000000 (cap $0.05); new rows: 5
+Pass 2 spend: $0.000000; new rows: 0 (must be 0)
+Log-probs returned by provider: True
+Empty outputs: 0/5
+Result: PASSED

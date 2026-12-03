@@ -1,0 +1,2 @@
+small: 30 prompts | identical text 30/30 | same score 30/30 | live/cached latency ratio median 0.74 (p10 0.51, p90 0.87)
+medium: 30 prompts | identical text 30/30 | same score 30/30 | live/cached latency ratio median 0.68 (p10 0.53, p90 1.00)

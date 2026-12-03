@@ -1,480 +1,319 @@
-"""Ground truth scoring and validation engines for CAMIR benchmarks.
+"""Ground-truth scorers for the Phase 1-2 benchmark sources.
 
-Supports (per CAMIR_Project_Proposal_v3):
-1.  Multiple Choice exact letter match (ARC-Easy, MMLU, MMLU-Pro)         → scorer="multiple_choice"
-2.  Numerical extraction & match (GSM8K)                                    → scorer="math"
-3.  LaTeX boxed expression extraction & match (MATH-500)                    → scorer="math_latex"
-4.  Sandboxed Python unit test execution (HumanEval, BigCodeBench)          → scorer="code"
-5.  IFEval scripted constraint checkers (Google IFEval)                     → scorer="ifeval"
-6.  Pairwise judge (WildChat — no ground truth, wins/ties via LLM judge)   → scorer="pairwise_judge"
-7.  Tool-use / function-call JSON match (BFCL)                             → scorer="tool_use"
+score_prediction() returns:
+    True / False  -> the answer is right / wrong;
+    None          -> the prompt cannot be scored here (open-ended chat with no ground truth,
+                     an IFEval instruction type without a checker, or a code test that needs a
+                     library missing from this environment). None rows are excluded from
+                     accuracy and counted separately, never silently counted as correct.
+
+Scorer types:
+    multiple_choice  ARC-Easy, MMLU, MMLU-Pro    letter match
+    math             GSM8K                       final number match
+    math_latex       MATH-500                    \\boxed{} match
+    code             HumanEval, BigCodeBench     unit tests in a subprocess with a timeout
+    ifeval           IFEval                      scripted instruction checkers
+    pairwise_judge   WildChat                    no ground truth -> None (judged in Phase 3)
 """
 
-import ast
 import json
-import multiprocessing
+import os
 import re
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple
-
+import tempfile
+from typing import Any, Dict, Optional, Tuple
 
 # ==============================================================================
-# 1. Multiple-Choice Scorer (ARC-Easy, MMLU, MMLU-Pro)
+# 1. Multiple choice
 # ==============================================================================
+
+_LETTER = r"([A-J])"
+
 
 def extract_mc_prediction(text: str) -> Optional[str]:
-    """Extract choice letter (A–J) from model generation."""
+    """Extract the chosen option letter (A-J)."""
     clean = text.strip()
     if not clean:
         return None
-
-    # Priority 1: Leading single letter answer: "A", "(B)", "C."
-    match = re.match(r"^\(?([A-J])\)?[\.:\s]?", clean, re.IGNORECASE)
-    if match:
-        return match.group(1).upper()
-
-    # Priority 2: "The answer is (B)", "Answer: C", "Correct choice: D"
+    # "B", "B)", "(B)", "B.", "B: ..." at the very start (a letter followed by a non-letter)
+    m = re.match(r"^\(?" + _LETTER + r"\)?(?![A-Za-z])", clean)
+    if m:
+        return m.group(1)
     patterns = [
-        r"(?:the\s+)?(?:correct\s+)?answer\s*(?:is)?\s*[:\s]*\(?([A-J])\)?",
-        r"choice\s*[:\s]*\(?([A-J])\)?",
-        r"\b([A-J])\b(?:\s+is\s+correct|\s+is\s+the\s+answer)",
+        r"answer\s*(?:is|:)?\s*(?:option\s*)?\(?" + _LETTER + r"\)?(?![A-Za-z])",
+        r"option\s*\(?" + _LETTER + r"\)?(?![A-Za-z])",
+        r"\(" + _LETTER + r"\)",
     ]
     for pat in patterns:
         m = re.search(pat, clean, re.IGNORECASE)
         if m:
             return m.group(1).upper()
-
-    # Priority 3: Last isolated letter in the text
-    letters = re.findall(r"\b([A-J])\b", clean)
-    if letters:
-        return letters[-1].upper()
-
     return None
 
 
 def score_multiple_choice(prediction: str, reference: str) -> bool:
-    """Evaluate whether predicted choice matches ground truth."""
     pred = extract_mc_prediction(prediction)
-    ref = reference.strip().upper()
-    return pred == ref if pred is not None else False
+    return pred is not None and pred == reference.strip().upper()
 
 
 # ==============================================================================
-# 2. Numerical Math Scorer (GSM8K)
+# 2. GSM8K final number
 # ==============================================================================
+
+_NUM = r"-?\$?\d[\d,]*(?:\.\d+)?"
+
+
+def _to_float(s: str) -> Optional[float]:
+    try:
+        return float(s.replace(",", "").replace("$", "").rstrip("."))
+    except ValueError:
+        return None
+
 
 def extract_math_numerical_answer(text: str) -> Optional[float]:
-    """Extract target numerical answer from math reasoning trace."""
     clean = text.strip()
     if not clean:
         return None
-
-    # Priority 1: Standard GSM8K marker '#### 42'
     if "####" in clean:
-        part = clean.split("####")[-1].strip()
-        nums = re.findall(r"[-+]?\d*\.?\d+", part.replace(",", ""))
-        if nums:
-            try:
-                return float(nums[0])
-            except ValueError:
-                pass
-
-    # Priority 2: "The answer is 42", "gives 42", "= 42"
-    patterns = [
-        r"(?:the\s+)?(?:final\s+)?answer\s*(?:is)?\s*[:\s]*\$?([-+]?\d*\.?\d+)",
-        r"=\s*\$?([-+]?\d*\.?\d+)\s*(?:\.|$)",
-        r"(?:equals|total\s+is)\s*\$?([-+]?\d*\.?\d+)",
-    ]
-    for pat in patterns:
-        m = re.search(pat, clean, re.IGNORECASE)
+        m = re.search(_NUM, clean.split("####")[-1])
         if m:
-            try:
-                return float(m.group(1).replace(",", ""))
-            except ValueError:
-                pass
-
-    # Priority 3: Last numerical token
-    nums = re.findall(r"[-+]?\d*\.?\d+", clean.replace(",", ""))
-    if nums:
-        try:
-            return float(nums[-1])
-        except ValueError:
-            pass
-
-    return None
+            return _to_float(m.group(0))
+    m = re.search(r"\\boxed\{([^}]*)\}", clean)
+    if m:
+        n = re.search(_NUM, m.group(1))
+        if n:
+            return _to_float(n.group(0))
+    m = re.findall(r"answer\s*(?:is|:)\s*(" + _NUM + ")", clean, re.IGNORECASE)
+    if m:
+        return _to_float(m[-1])
+    nums = re.findall(_NUM, clean)
+    return _to_float(nums[-1]) if nums else None
 
 
 def score_math_answer(prediction: str, reference: str) -> bool:
-    """Evaluate whether numerical prediction matches reference value."""
-    pred_val = extract_math_numerical_answer(prediction)
-    ref_val = extract_math_numerical_answer(reference)
-    if pred_val is None or ref_val is None:
-        return False
-    return abs(pred_val - ref_val) < 1e-4
+    p, r = extract_math_numerical_answer(prediction), extract_math_numerical_answer(reference)
+    return p is not None and r is not None and abs(p - r) < 1e-4
 
 
 # ==============================================================================
-# 3. LaTeX Math Scorer (MATH-500 Levels 4–5)
+# 3. MATH-500 (\boxed{})
 # ==============================================================================
 
 def extract_boxed_answer(text: str) -> Optional[str]:
-    r"""Extract the content of \boxed{...} from a LaTeX expression.
-
-    Handles nested braces up to depth 5.
-    """
-    # Find \boxed{ start
-    pattern = r"\\boxed\{"
-    m = re.search(pattern, text)
-    if not m:
-        # Fallback: look for plain #### marker (some MATH rows include it)
-        if "####" in text:
-            return text.split("####")[-1].strip()
+    i = text.rfind("\\boxed{")
+    if i < 0:
         return None
-
-    start = m.end()
-    depth = 1
-    i = start
-    while i < len(text) and depth > 0:
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-        i += 1
-    return text[start : i - 1].strip() if depth == 0 else None
+    start = i + len("\\boxed{")
+    depth, j = 1, start
+    while j < len(text) and depth:
+        depth += {"{": 1, "}": -1}.get(text[j], 0)
+        j += 1
+    return text[start : j - 1].strip() if depth == 0 else None
 
 
 def _normalize_math_expr(expr: str) -> str:
-    """Normalize math expressions for comparison: strip spaces, commas, currency."""
-    expr = expr.strip()
-    # Remove LaTeX formatting that doesn't affect value
-    expr = re.sub(r"\\,", "", expr)
-    expr = re.sub(r"\\!", "", expr)
-    expr = re.sub(r"\\text\{[^}]*\}", "", expr)
-    expr = re.sub(r"\$", "", expr)
-    expr = re.sub(r",", "", expr)  # thousands separator
-    expr = re.sub(r"\s+", "", expr)
+    expr = re.sub(r"\\text\{([^}]*)\}", r"\1", expr)
+    expr = re.sub(r"\\[,!;]|\\left|\\right|\$|\s+", "", expr)
+    expr = expr.replace("dfrac", "frac").replace("tfrac", "frac").rstrip(".")
     return expr.lower()
 
 
 def score_math_latex(prediction: str, reference: str) -> bool:
-    """Score MATH-500: compare \boxed answers, fall back to numerical if needed."""
-    pred_box = extract_boxed_answer(prediction)
-    ref_box = extract_boxed_answer(reference)
+    p, r = extract_boxed_answer(prediction), extract_boxed_answer(reference)
+    if p is None or r is None:
+        return False
+    if _normalize_math_expr(p) == _normalize_math_expr(r):
+        return True
+    pv, rv = _to_float(_normalize_math_expr(p)), _to_float(_normalize_math_expr(r))
+    return pv is not None and rv is not None and abs(pv - rv) < 1e-6
 
-    # Both have boxed answers — compare normalised strings first
-    if pred_box is not None and ref_box is not None:
-        if _normalize_math_expr(pred_box) == _normalize_math_expr(ref_box):
-            return True
-        # Try numeric comparison
+
+# ==============================================================================
+# 4. Code (HumanEval, BigCodeBench)
+# ==============================================================================
+
+def extract_code(text: str) -> str:
+    """Code inside the first ```python block (or any ``` block); else the raw text."""
+    m = re.search(r"```(?:python|py)?\s*\n(.*?)(?:```|$)", text, re.DOTALL)
+    return m.group(1) if m else text
+
+
+def run_python(program: str, timeout_s: float) -> Tuple[bool, str]:
+    """Run a program in a fresh interpreter in a temp dir. Returns (exit_ok, last stderr line)."""
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "prog.py")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(program)
+        env = {**os.environ, "MPLBACKEND": "Agg", "PYTHONHASHSEED": "0"}
         try:
-            pv = float(re.sub(r"[^\d.\-+eE]", "", pred_box))
-            rv = float(re.sub(r"[^\d.\-+eE]", "", ref_box))
-            return abs(pv - rv) < 1e-4
+            res = subprocess.run(
+                [sys.executable, path], cwd=d, capture_output=True, text=True, timeout=timeout_s, env=env
+            )
+        except subprocess.TimeoutExpired:
+            return False, f"Timeout (> {timeout_s}s)"
+    err = (res.stderr.strip().splitlines() or [""])[-1]
+    return res.returncode == 0, err
+
+
+def build_humaneval_program(prompt: str, completion: str, test: str, entry_point: str) -> str:
+    code = extract_code(completion)
+    if re.search(rf"def\s+{re.escape(entry_point)}\s*\(", code):
+        # Full function returned: keep the prompt's imports/helpers, then the model's function.
+        head = prompt[: prompt.find(f"def {entry_point}")] if f"def {entry_point}" in prompt else ""
+        body = head + "\n" + code
+    else:
+        body = prompt + code  # body-only continuation of the prompt
+    return f"{body}\n\n{test}\n\ncheck({entry_point})\n"
+
+
+def build_bigcodebench_program(completion: str, test: str) -> str:
+    code = extract_code(completion)
+    return (
+        f"{code}\n\n{test}\n\n"
+        "import unittest, sys\n"
+        "_r = unittest.TextTestRunner(verbosity=0).run(unittest.defaultTestLoader.loadTestsFromTestCase(TestCases))\n"
+        "sys.exit(0 if _r.wasSuccessful() else 1)\n"
+    )
+
+
+def score_code(
+    dataset: str, prompt: str, prediction: str, metadata: Dict[str, Any], timeout_s: float = 10.0
+) -> Optional[bool]:
+    test = metadata.get("test", "")
+    entry = metadata.get("entry_point", "")
+    if not test:
+        return None
+    if dataset == "bigcodebench":
+        program = build_bigcodebench_program(prediction, test)
+    else:
+        program = build_humaneval_program(prompt, prediction, test, entry)
+    ok, err = run_python(program, timeout_s)
+    if not ok and ("ModuleNotFoundError" in err or "No module named" in err):
+        return None  # environment cannot run this test; not the model's fault
+    return ok
+
+
+# Kept for backward compatibility with older callers.
+def score_python_code(completion: str, test_code: str, entry_point: Optional[str] = None, timeout_s: float = 5.0):
+    program = f"{extract_code(completion)}\n\n{test_code}\n" + (f"\ncheck({entry_point})\n" if entry_point else "")
+    return run_python(program, timeout_s)
+
+
+# ==============================================================================
+# 5. IFEval
+# ==============================================================================
+
+def _words(t: str):
+    return re.findall(r"\b\w+\b", t)
+
+
+def _cmp(value: int, relation: Optional[str], target: int) -> bool:
+    if relation in ("less than",):
+        return value < target
+    if relation in ("at most",):
+        return value <= target
+    return value >= target  # "at least" (IFEval default)
+
+
+def check_ifeval_instruction(text: str, instr_id: str, kw: Dict[str, Any]) -> Optional[bool]:
+    """One IFEval instruction. None = no checker for this instruction type."""
+    kw = {k: v for k, v in (kw or {}).items() if v is not None}
+    low = text.lower()
+    if instr_id == "keywords:existence":
+        return all(k.lower() in low for k in kw.get("keywords", []))
+    if instr_id == "keywords:forbidden_words":
+        return not any(re.search(rf"\b{re.escape(w.lower())}\b", low) for w in kw.get("forbidden_words", []))
+    if instr_id == "keywords:frequency":
+        n = len(re.findall(rf"\b{re.escape(kw.get('keyword', '').lower())}\b", low))
+        return _cmp(n, kw.get("relation"), int(kw.get("frequency", 1)))
+    if instr_id == "keywords:letter_frequency":
+        return _cmp(low.count(kw.get("letter", "").lower()), kw.get("let_relation"), int(kw.get("let_frequency", 1)))
+    if instr_id == "length_constraints:number_words":
+        return _cmp(len(_words(text)), kw.get("relation"), int(kw.get("num_words", 0)))
+    if instr_id == "length_constraints:number_sentences":
+        n = len([s for s in re.split(r"(?<=[.!?])\s+", text.strip()) if s])
+        return _cmp(n, kw.get("relation"), int(kw.get("num_sentences", 1)))
+    if instr_id == "length_constraints:number_paragraphs":
+        paras = [p for p in re.split(r"\s*\*\*\*\s*", text.strip()) if p.strip()]
+        return len(paras) == int(kw.get("num_paragraphs", 1))
+    if instr_id == "detectable_format:number_bullet_lists":
+        n = len(re.findall(r"^\s*[\*\-]\s", text, re.MULTILINE))
+        return n == int(kw.get("num_bullets", 1))
+    if instr_id == "detectable_format:number_highlighted_sections":
+        return len(re.findall(r"\*[^\n\*]+\*", text)) >= int(kw.get("num_highlights", 1))
+    if instr_id == "detectable_format:title":
+        return bool(re.search(r"<<[^\n]+>>", text))
+    if instr_id == "detectable_format:json_format":
+        body = extract_code(text).strip() if "```" in text else text.strip()
+        try:
+            json.loads(body)
+            return True
         except ValueError:
             return False
-
-    # Fall back to plain numerical match
-    return score_math_answer(prediction, reference)
-
-
-# ==============================================================================
-# 4. Python Code Execution Sandbox (HumanEval, BigCodeBench)
-# ==============================================================================
-
-def _unsafe_sandbox_worker(code_str: str, queue: multiprocessing.Queue):
-    """Executes Python code in an isolated process with restricted globals."""
-    try:
-        restricted_globals = {"__builtins__": __builtins__}
-        exec(code_str, restricted_globals)  # noqa: S102
-        queue.put((True, ""))
-    except Exception as e:
-        queue.put((False, f"{type(e).__name__}: {str(e)}"))
-
-
-def score_python_code(
-    completion: str,
-    test_code: str,
-    entry_point: Optional[str] = None,
-    timeout_s: float = 2.0,
-) -> Tuple[bool, str]:
-    """Execute code completion against unit tests in a safe, timed subprocess.
-
-    Returns: (passed: bool, message: str)
-    """
-    full_program = f"{completion}\n\n{test_code}"
-
-    # Syntax check first
-    try:
-        ast.parse(full_program)
-    except SyntaxError as e:
-        return False, f"SyntaxError: {e.msg} at line {e.lineno}"
-
-    queue: multiprocessing.Queue = multiprocessing.Queue()
-    proc = multiprocessing.Process(
-        target=_unsafe_sandbox_worker,
-        args=(full_program, queue),
-    )
-    proc.start()
-    proc.join(timeout=timeout_s)
-
-    if proc.is_alive():
-        proc.terminate()
-        proc.join()
-        return False, f"TimeoutExpired (> {timeout_s}s)"
-
-    if not queue.empty():
-        passed, msg = queue.get()
-        return passed, msg
-
-    return False, "Sandbox terminated without exit code"
-
-
-# ==============================================================================
-# 5. IFEval Scripted Instruction-Following Scorer
-#    Handles both synthetic rule_type entries and real google/IFEval format.
-# ==============================================================================
-
-def score_instruction_following(
-    prediction: str,
-    rule_type: str,
-    rule_arg: Any,
-) -> bool:
-    """Check verifiable instruction-following constraints.
-
-    Supports rule_type values from synthetic prompts AND google/IFEval
-    instruction IDs (e.g. 'keywords:existence', 'length_constraint:number_words').
-    """
-    text = prediction.strip()
-
-    # ── Synthetic rule types ────────────────────────────────────────────────
-    if rule_type == "min_words":
-        return len(text.split()) >= int(rule_arg)
-    if rule_type == "max_words":
-        return len(text.split()) <= int(rule_arg)
-    if rule_type == "contains_keyword":
-        return str(rule_arg).lower() in text.lower()
-    if rule_type == "json_format":
-        try:
-            json.loads(text)
-            return True
-        except Exception:
-            return False
-    if rule_type == "all_lowercase":
+    if instr_id == "detectable_format:multiple_sections":
+        splitter = kw.get("section_spliter", "Section")
+        return len(re.findall(rf"{re.escape(splitter)}\s*\d+", text)) >= int(kw.get("num_sections", 1))
+    if instr_id == "detectable_format:constrained_response":
+        return any(o in text for o in ("My answer is yes.", "My answer is no.", "My answer is maybe."))
+    if instr_id == "change_case:english_lowercase":
         return text == text.lower()
-    if rule_type == "bullet_list":
-        n = int(rule_arg)
-        bullet_lines = [l for l in text.splitlines() if l.strip().startswith("-")]
-        return len(bullet_lines) >= n
-    if rule_type == "starts_with":
-        return text.startswith(str(rule_arg))
-    if rule_type == "no_comma":
+    if instr_id == "change_case:english_capital":
+        return text == text.upper()
+    if instr_id == "change_case:capital_word_frequency":
+        n = len([w for w in _words(text) if w.isupper() and len(w) > 1])
+        return _cmp(n, kw.get("capital_relation"), int(kw.get("capital_frequency", 1)))
+    if instr_id == "punctuation:no_comma":
         return "," not in text
-    if rule_type == "ends_with":
-        return text.endswith(str(rule_arg))
-    if rule_type == "word_count_between":
-        lo, hi = [int(x) for x in str(rule_arg).split(",")]
-        return lo <= len(text.split()) <= hi
-
-    # ── Real google/IFEval instruction IDs ─────────────────────────────────
-    # Format: "category:subcategory"
-    parts = rule_type.lower().split(":")
-    category = parts[0] if parts else ""
-    subcategory = parts[1] if len(parts) > 1 else ""
-
-    if category == "keywords":
-        if subcategory == "existence":
-            # rule_arg may be a plain string OR a dict {"keyword": "python"}
-            if isinstance(rule_arg, dict):
-                kw = str(rule_arg.get("keyword", "")).lower()
-            else:
-                kw = str(rule_arg).lower()
-            return kw in text.lower()
-        if subcategory == "frequency":
-            # rule_arg = {"keyword": "python", "frequency": 3}
-            if isinstance(rule_arg, dict):
-                kw = rule_arg.get("keyword", "")
-                freq = int(rule_arg.get("frequency", 1))
-                return text.lower().count(kw.lower()) >= freq
-    if category == "length_constraint":
-        words = text.split()
-        if subcategory == "number_words":
-            if isinstance(rule_arg, dict):
-                relation = rule_arg.get("relation", "at least")
-                num_words = int(rule_arg.get("num_words", 0))
-                if relation == "at least":
-                    return len(words) >= num_words
-                if relation in ("at most", "less than"):
-                    return len(words) <= num_words
-        if subcategory == "number_sentences":
-            sentences = re.split(r"[.!?]+", text)
-            sentences = [s.strip() for s in sentences if s.strip()]
-            if isinstance(rule_arg, dict):
-                relation = rule_arg.get("relation", "at least")
-                n = int(rule_arg.get("num_sentences", 1))
-                if relation == "at least":
-                    return len(sentences) >= n
-                if relation in ("at most", "less than"):
-                    return len(sentences) <= n
-    if category == "detectable_format":
-        if subcategory == "number_bullet_lists":
-            bullet_count = len([l for l in text.splitlines() if l.strip().startswith("*") or l.strip().startswith("-")])
-            n = int(rule_arg) if not isinstance(rule_arg, dict) else int(rule_arg.get("num_bullet_lists", 1))
-            return bullet_count >= n
-        if subcategory == "number_highlighted_sections":
-            # Look for ** or __ markdown highlighting
-            count = len(re.findall(r"\*\*[^*]+\*\*|__[^_]+__", text))
-            n = int(rule_arg) if not isinstance(rule_arg, dict) else int(rule_arg.get("num_highlights", 1))
-            return count >= n
-    if category == "startend":
-        if subcategory == "end_checker":
-            end_phrase = str(rule_arg.get("end_phrase", rule_arg)).lower()
-            return text.lower().endswith(end_phrase)
-        if subcategory == "quotation":
-            return text.startswith('"') and text.endswith('"')
-    if category == "change_case":
-        if subcategory == "english_lowercase":
-            return text == text.lower()
-        if subcategory == "english_uppercase":
-            return text == text.upper()
-    if category == "combination":
-        # rule_arg is a list of (rule_type, rule_arg) pairs
-        if isinstance(rule_arg, list):
-            return all(
-                score_instruction_following(prediction, rt, ra)
-                for rt, ra in rule_arg
-            )
-
-    # Unknown rule type — conservative pass (don't penalize unknown constraints)
-    return True
+    if instr_id == "startend:end_checker":
+        return text.strip().lower().endswith(str(kw.get("end_phrase", "")).strip().lower())
+    if instr_id == "startend:quotation":
+        t = text.strip()
+        return len(t) > 1 and t[0] == '"' and t[-1] == '"'
+    if instr_id == "detectable_content:postscript":
+        return str(kw.get("postscript_marker", "P.S.")).lower() in low
+    if instr_id == "detectable_content:number_placeholders":
+        return len(re.findall(r"\[[^\]]+\]", text)) >= int(kw.get("num_placeholders", 1))
+    if instr_id == "combination:repeat_prompt":
+        return text.strip().lower().startswith(str(kw.get("prompt_to_repeat", "")).strip().lower())
+    if instr_id == "combination:two_responses":
+        return len([p for p in text.split("******") if p.strip()]) == 2
+    return None
 
 
-def score_ifeval(
-    prediction: str,
-    metadata: Dict[str, Any],
-) -> bool:
-    """Score a real IFEval row: all instruction constraints must pass."""
-    instruction_ids = metadata.get("instruction_id_list", [])
-    kwargs_list = metadata.get("kwargs", [{}] * len(instruction_ids))
+def score_ifeval(prediction: str, metadata: Dict[str, Any]) -> Optional[bool]:
+    """All instructions must pass (IFEval strict). None if any instruction has no checker."""
+    ids = metadata.get("instruction_id_list", [])
+    kwargs = metadata.get("kwargs", [{}] * len(ids))
+    if not ids:
+        return None
+    results = [check_ifeval_instruction(prediction, i, k) for i, k in zip(ids, kwargs)]
+    if any(r is None for r in results):
+        return None
+    return all(results)
 
-    if not instruction_ids:
-        # Synthetic format uses rule_type/rule_arg directly
-        rule_type = metadata.get("rule_type", "contains_keyword")
-        rule_arg = metadata.get("rule_arg", "")
-        return score_instruction_following(prediction, rule_type, rule_arg)
 
-    # All constraints must pass (IFEval uses AND semantics)
-    for instr_id, kwargs in zip(instruction_ids, kwargs_list):
-        rule_arg = kwargs if kwargs else {}
-        if not score_instruction_following(prediction, instr_id, rule_arg):
-            return False
-    return True
+# Backward-compatible name used by older tests
+def score_instruction_following(prediction: str, rule_type: str, rule_arg: Any) -> Optional[bool]:
+    return check_ifeval_instruction(prediction, rule_type, rule_arg if isinstance(rule_arg, dict) else {})
 
 
 # ==============================================================================
-# 6. Pairwise Judge (WildChat — no ground truth)
-#    Returns a soft score signal; default is True (no penalisation) for
-#    offline replay experiments. Live experiments wire in an LLM judge.
+# Dispatcher
 # ==============================================================================
 
-def score_pairwise_judge(
-    prediction: str,
-    reference: str,
-    metadata: Optional[Dict[str, Any]] = None,
-    judge_fn: Optional[Any] = None,
-) -> bool:
-    """Score open-ended responses via pairwise comparison.
+_SCORER_BY_DATASET = {
+    "arc_easy": "multiple_choice",
+    "mmlu": "multiple_choice",
+    "mmlu_pro": "multiple_choice",
+    "gsm8k": "math",
+    "math_500": "math_latex",
+    "humaneval": "code",
+    "bigcodebench": "code",
+    "ifeval": "ifeval",
+    "wildchat": "pairwise_judge",
+}
 
-    When judge_fn is None (default offline mode), returns True as a soft pass
-    so that WildChat rows do not drag down offline accuracy metrics.
-    A live judge function receives (response_a, response_b, metadata) and
-    returns True if response_a wins or ties.
-    """
-    if judge_fn is not None:
-        return judge_fn(prediction, reference, metadata or {})
-    # Offline mode: reward non-empty responses proportionally
-    return len(prediction.strip()) > 0
-
-
-# ==============================================================================
-# 7. Tool-Use / Function-Call Scorer (BFCL)
-# ==============================================================================
-
-def _normalize_tool_call(obj: Any) -> Dict:
-    """Normalise a tool-call dict for comparison."""
-    if isinstance(obj, str):
-        try:
-            obj = json.loads(obj)
-        except Exception:
-            return {"__raw__": obj.strip().lower()}
-    if not isinstance(obj, dict):
-        return {"__raw__": str(obj)}
-    return {k.lower().strip(): v for k, v in obj.items()}
-
-
-def score_tool_use(
-    prediction: str,
-    reference: str,
-    metadata: Optional[Dict[str, Any]] = None,
-) -> bool:
-    """Check whether the model produced the correct function call.
-
-    Matching logic:
-    1. Extract first JSON block from the prediction.
-    2. Compare 'name' (function name) — must match exactly.
-    3. Compare 'arguments' keys and values — all reference keys must be present
-       and values must match (case-insensitive string comparison, or numeric
-       within 1e-4 tolerance).
-    """
-    # Extract JSON from the model's prediction
-    json_match = re.search(r"\{.*\}", prediction, re.DOTALL)
-    if not json_match:
-        return False
-
-    try:
-        pred_obj = json.loads(json_match.group())
-    except Exception:
-        return False
-
-    try:
-        ref_obj = json.loads(reference) if isinstance(reference, str) else reference
-    except Exception:
-        return False
-
-    pred_n = _normalize_tool_call(pred_obj)
-    ref_n = _normalize_tool_call(ref_obj)
-
-    # Function name must match
-    if pred_n.get("name") != ref_n.get("name"):
-        return False
-
-    # All reference argument keys must be present and values must match
-    ref_args = ref_n.get("arguments", ref_n.get("parameters", {}))
-    pred_args = pred_n.get("arguments", pred_n.get("parameters", {}))
-
-    if not isinstance(ref_args, dict) or not isinstance(pred_args, dict):
-        return str(ref_args).lower() == str(pred_args).lower()
-
-    for key, ref_val in ref_args.items():
-        pred_val = pred_args.get(key) or pred_args.get(key.lower())
-        if pred_val is None:
-            return False
-        # Numeric comparison
-        try:
-            if abs(float(str(pred_val)) - float(str(ref_val))) < 1e-4:
-                continue
-        except (ValueError, TypeError):
-            pass
-        # String comparison
-        if str(pred_val).strip().lower() != str(ref_val).strip().lower():
-            return False
-
-    return True
-
-
-# ==============================================================================
-# Unified Scorer Dispatcher
-# ==============================================================================
 
 def score_prediction(
     dataset: str,
@@ -482,63 +321,20 @@ def score_prediction(
     reference: str,
     metadata: Optional[Dict[str, Any]] = None,
     scorer_type: Optional[str] = None,
-) -> bool:
-    """Unified scoring interface routing to dataset-specific evaluator.
-
-    Args:
-        dataset:     Dataset identifier (e.g. 'arc_easy', 'math_500').
-        prediction:  Model output text.
-        reference:   Ground truth answer string.
-        metadata:    Row-level metadata (test cases, rule specs, etc.).
-        scorer_type: Explicit scorer override ('multiple_choice', 'math',
-                     'math_latex', 'code', 'ifeval', 'pairwise_judge', 'tool_use').
-    """
-    # Use explicit scorer_type if provided
-    stype = (scorer_type or "").lower()
-    ds = dataset.lower()
-
-    # Resolve scorer from dataset name if no explicit type
-    if not stype:
-        if ds in ("arc_easy", "mmlu", "mmlu_pro"):
-            stype = "multiple_choice"
-        elif ds == "gsm8k":
-            stype = "math"
-        elif ds == "math_500":
-            stype = "math_latex"
-        elif ds in ("humaneval", "bigcodebench"):
-            stype = "code"
-        elif ds == "ifeval":
-            stype = "ifeval"
-        elif ds == "wildchat":
-            stype = "pairwise_judge"
-        elif ds == "bfcl":
-            stype = "tool_use"
-        else:
-            stype = "exact"
-
+    prompt: str = "",
+) -> Optional[bool]:
+    meta = metadata or {}
+    stype = (scorer_type or _SCORER_BY_DATASET.get(dataset.lower(), "")).lower()
     if stype == "multiple_choice":
         return score_multiple_choice(prediction, reference)
-
     if stype == "math":
         return score_math_answer(prediction, reference)
-
     if stype == "math_latex":
         return score_math_latex(prediction, reference)
-
     if stype == "code":
-        test_code = (metadata or {}).get("test", "")
-        entry_point = (metadata or {}).get("entry_point", "")
-        passed, _ = score_python_code(prediction, test_code, entry_point=entry_point)
-        return passed
-
+        return score_code(dataset.lower(), prompt, prediction, meta)
     if stype == "ifeval":
-        return score_ifeval(prediction, metadata or {})
-
+        return score_ifeval(prediction, meta)
     if stype == "pairwise_judge":
-        return score_pairwise_judge(prediction, reference, metadata)
-
-    if stype == "tool_use":
-        return score_tool_use(prediction, reference, metadata)
-
-    # Default: exact / substring match
-    return reference.strip().lower() in prediction.strip().lower()
+        return None  # no ground truth; blinded pairwise judging is Phase 3 (E13)
+    return None

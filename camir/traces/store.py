@@ -1,17 +1,39 @@
-"""Transactional SQLite and Parquet storage engine for CAMIR execution traces."""
+"""SQLite store (transactional writes, cache lookups) with Parquet export for replay.
 
-from pathlib import Path
+The cache key for generations is (prompt_id, tier, config_hash); for verifications it is
+(prompt_id, candidate_tier, candidate_config_hash, verifier_config_hash). A row that exists is
+never recomputed, so hosted calls are never paid for twice.
+"""
+
 import sqlite3
-from typing import Any, Dict, List, Optional
-import pandas as pd
-from camir.traces.schema import TraceRow
+from pathlib import Path
+from typing import Dict, List, Optional, Type
 
-DEFAULT_DB_PATH = Path("traces/camir_traces.sqlite")
+import pandas as pd
+from pydantic import BaseModel
+
+from camir.traces.schema import TraceRow, VerificationRow
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_DB_PATH = REPO_ROOT / "traces" / "camir_traces.sqlite"
+
+_SQL_TYPES = {int: "INTEGER", float: "REAL", bool: "INTEGER", str: "TEXT"}
+
+
+def _columns(model: Type[BaseModel]) -> Dict[str, str]:
+    cols = {}
+    for name, field in model.model_fields.items():
+        ann = field.annotation
+        base = getattr(ann, "__args__", (ann,))[0] if getattr(ann, "__args__", None) else ann
+        cols[name] = _SQL_TYPES.get(base, "TEXT")
+    return cols
+
+
+def _bool_fields(model: Type[BaseModel]) -> List[str]:
+    return [n for n, f in model.model_fields.items() if f.annotation is bool]
 
 
 class TraceStore:
-    """Persistent storage engine for TraceRows using SQLite with Parquet export."""
-
     def __init__(self, db_path: Optional[Path | str] = None):
         self.db_path = Path(db_path) if db_path else DEFAULT_DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -23,110 +45,92 @@ class TraceStore:
         return conn
 
     def _init_db(self) -> None:
+        t_cols = ", ".join(f"{k} {v}" for k, v in _columns(TraceRow).items())
+        v_cols = ", ".join(f"{k} {v}" for k, v in _columns(VerificationRow).items())
         with self._get_connection() as conn:
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS traces (
-                    trace_id TEXT PRIMARY KEY,
-                    prompt_id TEXT NOT NULL,
-                    dataset TEXT NOT NULL,
-                    tier TEXT NOT NULL,
-                    model_id TEXT NOT NULL,
-                    config_hash TEXT NOT NULL,
-                    prompt_text TEXT NOT NULL,
-                    output_text TEXT NOT NULL,
-                    prompt_tokens INTEGER NOT NULL,
-                    output_tokens INTEGER NOT NULL,
-                    answer_token_logprob REAL,
-                    cost_usd REAL NOT NULL,
-                    t_prefill_s REAL NOT NULL,
-                    t_ttft_s REAL NOT NULL,
-                    t_decode_s REAL NOT NULL,
-                    t_total_s REAL NOT NULL,
-                    tpot_s REAL NOT NULL,
-                    energy_j REAL,
-                    energy_method TEXT NOT NULL,
-                    cache_disabled INTEGER NOT NULL,
-                    thermal_state TEXT NOT NULL,
-                    hardware_profile TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    UNIQUE(prompt_id, tier, config_hash)
-                );
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_prompt_tier_hash 
-                ON traces(prompt_id, tier, config_hash);
-            """)
-
-    def save_trace(self, row: TraceRow, overwrite: bool = False) -> bool:
-        """Insert or update a TraceRow. Returns True if inserted/updated, False if skipped."""
-        query_insert = """
-            INSERT INTO traces (
-                trace_id, prompt_id, dataset, tier, model_id, config_hash,
-                prompt_text, output_text, prompt_tokens, output_tokens,
-                answer_token_logprob, cost_usd, t_prefill_s, t_ttft_s,
-                t_decode_s, t_total_s, tpot_s, energy_j, energy_method,
-                cache_disabled, thermal_state, hardware_profile, created_at
-            ) VALUES (
-                :trace_id, :prompt_id, :dataset, :tier, :model_id, :config_hash,
-                :prompt_text, :output_text, :prompt_tokens, :output_tokens,
-                :answer_token_logprob, :cost_usd, :t_prefill_s, :t_ttft_s,
-                :t_decode_s, :t_total_s, :tpot_s, :energy_j, :energy_method,
-                :cache_disabled, :thermal_state, :hardware_profile, :created_at
+            conn.execute(
+                f"CREATE TABLE IF NOT EXISTS traces ({t_cols}, PRIMARY KEY (trace_id), "
+                "UNIQUE(prompt_id, tier, config_hash))"
             )
-        """
-        row_dict = row.model_dump()
-        row_dict["cache_disabled"] = int(row.cache_disabled)
+            conn.execute(
+                f"CREATE TABLE IF NOT EXISTS verifications ({v_cols}, PRIMARY KEY (verification_id), "
+                "UNIQUE(prompt_id, candidate_tier, candidate_config_hash, verifier_config_hash))"
+            )
 
+    # ------------------------------------------------------------------ generic helpers
+    def _insert(self, table: str, row: BaseModel) -> bool:
+        d = row.model_dump()
+        for k in _bool_fields(type(row)):
+            d[k] = int(d[k])
+        cols = ", ".join(d)
+        params = ", ".join(f":{k}" for k in d)
         with self._get_connection() as conn:
-            if overwrite:
-                conn.execute("DELETE FROM traces WHERE prompt_id=? AND tier=? AND config_hash=?",
-                             (row.prompt_id, row.tier, row.config_hash))
             try:
-                conn.execute(query_insert, row_dict)
+                conn.execute(f"INSERT INTO {table} ({cols}) VALUES ({params})", d)
                 return True
             except sqlite3.IntegrityError:
-                # Row already exists and overwrite=False
                 return False
 
-    def get_trace(
-        self, prompt_id: str, tier: str, config_hash: str
-    ) -> Optional[TraceRow]:
-        """Fetch a specific trace by unique key tuple (prompt_id, tier, config_hash)."""
+    @staticmethod
+    def _to_model(model: Type[BaseModel], r: sqlite3.Row) -> BaseModel:
+        d = dict(r)
+        for k in _bool_fields(model):
+            d[k] = bool(d[k])
+        return model(**d)
+
+    # ------------------------------------------------------------------ generations
+    def save_trace(self, row: TraceRow, overwrite: bool = False) -> bool:
+        """Insert a TraceRow. Returns False (and writes nothing) if the cache key already exists."""
+        if overwrite:
+            with self._get_connection() as conn:
+                conn.execute(
+                    "DELETE FROM traces WHERE prompt_id=? AND tier=? AND config_hash=?",
+                    (row.prompt_id, row.tier, row.config_hash),
+                )
+        return self._insert("traces", row)
+
+    def get_trace(self, prompt_id: str, tier: str, config_hash: str) -> Optional[TraceRow]:
         with self._get_connection() as conn:
-            cursor = conn.execute(
+            r = conn.execute(
                 "SELECT * FROM traces WHERE prompt_id=? AND tier=? AND config_hash=?",
                 (prompt_id, tier.lower(), config_hash),
-            )
-            row = cursor.fetchone()
-            if not row:
-                return None
-            d = dict(row)
-            d["cache_disabled"] = bool(d["cache_disabled"])
-            return TraceRow(**d)
-
-    def count_traces(self) -> int:
-        """Count total stored trace rows."""
-        with self._get_connection() as conn:
-            cursor = conn.execute("SELECT COUNT(*) FROM traces;")
-            return cursor.fetchone()[0]
+            ).fetchone()
+        return self._to_model(TraceRow, r) if r else None
 
     def get_all_traces(self) -> List[TraceRow]:
-        """Fetch all stored trace rows."""
         with self._get_connection() as conn:
-            cursor = conn.execute("SELECT * FROM traces;")
-            results = []
-            for r in cursor.fetchall():
-                d = dict(r)
-                d["cache_disabled"] = bool(d["cache_disabled"])
-                results.append(TraceRow(**d))
-            return results
+            rows = conn.execute("SELECT * FROM traces").fetchall()
+        return [self._to_model(TraceRow, r) for r in rows]
 
-    def export_to_parquet(self, output_path: Path | str) -> int:
-        """Export all traces to columnar Parquet format. Returns count of rows exported."""
+    def count_traces(self) -> int:
+        with self._get_connection() as conn:
+            return conn.execute("SELECT COUNT(*) FROM traces").fetchone()[0]
+
+    # ------------------------------------------------------------------ verifications
+    def save_verification(self, row: VerificationRow) -> bool:
+        return self._insert("verifications", row)
+
+    def get_verification(
+        self, prompt_id: str, candidate_tier: str, candidate_config_hash: str, verifier_config_hash: str
+    ) -> Optional[VerificationRow]:
+        with self._get_connection() as conn:
+            r = conn.execute(
+                "SELECT * FROM verifications WHERE prompt_id=? AND candidate_tier=? "
+                "AND candidate_config_hash=? AND verifier_config_hash=?",
+                (prompt_id, candidate_tier, candidate_config_hash, verifier_config_hash),
+            ).fetchone()
+        return self._to_model(VerificationRow, r) if r else None
+
+    def get_all_verifications(self) -> List[VerificationRow]:
+        with self._get_connection() as conn:
+            rows = conn.execute("SELECT * FROM verifications").fetchall()
+        return [self._to_model(VerificationRow, r) for r in rows]
+
+    # ------------------------------------------------------------------ export
+    def export_to_parquet(self, output_path: Path | str, table: str = "traces") -> int:
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         with self._get_connection() as conn:
-            df = pd.read_sql_query("SELECT * FROM traces", conn)
+            df = pd.read_sql_query(f"SELECT * FROM {table}", conn)
         df.to_parquet(out, index=False)
         return len(df)
-

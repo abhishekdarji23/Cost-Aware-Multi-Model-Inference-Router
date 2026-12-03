@@ -1,12 +1,12 @@
 {
-  "train_rows": 1918,
-  "train_groups": 1408,
-  "cal_rows": 658,
-  "cal_groups": 469,
-  "test_rows": 672,
-  "test_groups": 471,
+  "train_rows": 1803,
+  "train_groups": 1284,
+  "cal_rows": 612,
+  "cal_groups": 426,
+  "test_rows": 631,
+  "test_groups": 436,
   "heldout_rows": 539,
-  "total_rows": 3787,
+  "total_rows": 3585,
   "noisy_twin_count": 900,
   "noise_types": [
     "typos",
@@ -15,40 +15,36 @@
   ],
   "invariants_verified": true,
   "datasets_in_train": {
-    "arc_easy": 357,
-    "humaneval": 135,
-    "mmlu": 380,
-    "bigcodebench": 117,
-    "mmlu_pro": 323,
-    "wildchat": 168,
-    "gsm8k": 329,
-    "bfcl": 109
+    "arc_easy": 340,
+    "bigcodebench": 124,
+    "mmlu": 355,
+    "mmlu_pro": 358,
+    "wildchat": 148,
+    "humaneval": 144,
+    "gsm8k": 334
   },
   "datasets_in_cal": {
-    "bfcl": 44,
-    "mmlu": 126,
-    "humaneval": 59,
-    "arc_easy": 135,
-    "wildchat": 33,
-    "gsm8k": 110,
-    "mmlu_pro": 99,
-    "bigcodebench": 52
+    "humaneval": 38,
+    "arc_easy": 124,
+    "mmlu_pro": 109,
+    "bigcodebench": 62,
+    "wildchat": 49,
+    "mmlu": 121,
+    "gsm8k": 109
   },
   "datasets_in_test": {
-    "bigcodebench": 45,
-    "mmlu_pro": 108,
-    "mmlu": 111,
-    "wildchat": 47,
-    "humaneval": 49,
-    "arc_easy": 137,
-    "gsm8k": 130,
-    "bfcl": 45
+    "mmlu": 116,
+    "mmlu_pro": 129,
+    "bigcodebench": 52,
+    "arc_easy": 122,
+    "gsm8k": 116,
+    "wildchat": 51,
+    "humaneval": 45
   },
   "heldout_datasets": [
     "ifeval"
   ],
   "no_twin_datasets": [
-    "bfcl",
     "wildchat"
   ]
 }

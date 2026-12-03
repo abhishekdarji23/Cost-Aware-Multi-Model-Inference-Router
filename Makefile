@@ -1,110 +1,83 @@
-.PHONY: setup test data data-full spike1 spike2 spike3 spike4 spike6 traces phase2 phase2-data phase2-replay phase2-mock smoke smoke-mock smoke-no-medium clean clean-results
+.PHONY: setup hosted-models test smoke-mock smoke spike1 spike2 spike2-mock spike3 phase1 data phase2-data traces spike4 spike6 replay s5 phase2 all clean clean-results
 
-PYTHON = .venv/bin/python3
+PYTHON = .venv/bin/python
 PYTEST = .venv/bin/pytest
-LOGS_DIR = logs
-CHECKPOINTS_PHASE1 = checkpoints/phase_1
-CHECKPOINTS_PHASE2 = checkpoints/phase_2
+# Models are already in the Hugging Face cache; don't hit the network on every load.
+RUN = HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1 $(PYTHON)
+LOGS = logs
 
-# 1. Environment Setup
+# ---------------------------------------------------------------- setup
 setup:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE1)/console_logs $(CHECKPOINTS_PHASE1)/outputs $(CHECKPOINTS_PHASE2)/console_logs $(CHECKPOINTS_PHASE2)/outputs
-	@echo "Setting up Python 3.11 environment with uv..."
-	uv venv .venv --python 3.11 | tee $(LOGS_DIR)/setup.log $(CHECKPOINTS_PHASE1)/console_logs/setup.txt
-	uv pip install -e ".[dev]" | tee -a $(LOGS_DIR)/setup.log $(CHECKPOINTS_PHASE1)/console_logs/setup.txt
-	@echo "Setup complete. Activate with: source .venv/bin/activate"
+	uv venv .venv --python 3.11
+	uv pip install -e ".[dev,eval]"
+	@test -f .env || cp .env.example .env
+	@echo "Done. Fill FIREWORKS_API_KEY / HOSTED_MODEL_ID / HOSTED_PRICE_* in .env for the large tier."
 
-# 2. Run All Unit Tests
+# ---------------------------------------------------------------- Phase 1 (closure)
 test:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE1)/console_logs $(CHECKPOINTS_PHASE1)/outputs
-	@echo "Running unit test suite (Phase 1 & Phase 2)..."
-	@$(PYTEST) tests/ -v | tee $(LOGS_DIR)/test.log $(CHECKPOINTS_PHASE1)/console_logs/test.txt
+	@mkdir -p $(LOGS)
+	$(PYTEST) tests/ -v 2>&1 | tee $(LOGS)/test.log
 
-# 3. Download & Prepare Datasets (all 11 sources from CAMIR_Project_Proposal_v3)
-data:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE1)/console_logs $(CHECKPOINTS_PHASE1)/outputs
-	@echo "Downloading and stratifying benchmark datasets (10 sources)..."
-	@$(PYTHON) camir/data/download_and_prep.py | tee $(LOGS_DIR)/data.log $(CHECKPOINTS_PHASE1)/console_logs/data.txt
+smoke-mock:            ## no models, no key: checks the code path end to end
+	@mkdir -p $(LOGS)
+	$(RUN) scripts/run_smoke.py --mock 2>&1 | tee $(LOGS)/smoke_mock.log
 
-data-full: data
-	@echo "Building Phase 2 group-aware augmented corpus from all 11 sources..."
-	@$(PYTHON) scripts/prepare_phase2_data.py
+smoke:                 ## real 1.5B + 7B (+ hosted if key in .env); run twice: 2nd run = all cache hits
+	@mkdir -p $(LOGS)
+	$(RUN) scripts/run_smoke.py 2>&1 | tee $(LOGS)/smoke.log
 
-# 4. Feasibility Spikes
-spike1:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE1)/console_logs $(CHECKPOINTS_PHASE1)/outputs
-	@echo "Running Spike S1 (MLX-LM Log-probs and Margins on Apple Silicon)..."
-	@$(PYTHON) spikes/s1_mlx_logprobs.py | tee $(LOGS_DIR)/spike1.log
+spike1:                ## MLX log-probs + margins
+	$(RUN) spikes/s1_mlx_logprobs.py 2>&1 | tee $(LOGS)/spike1.log
 
-spike2:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE1)/console_logs $(CHECKPOINTS_PHASE1)/outputs
-	@echo "Running Spike S2 (Hosted API, Spend Cap, and Idempotent SQLite Caching)..."
-	@$(PYTHON) spikes/s2_hosted_cache.py | tee $(LOGS_DIR)/spike2.log
+hosted-models:         ## list the hosted models your API key can call (free)
+	@$(PYTHON) -c "from camir.tiers.hosted_api import HostedAPITier as H; [print(m.id) for m in sorted(H().client.models.list(), key=lambda m: m.id)]"
 
-spike3:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE1)/console_logs $(CHECKPOINTS_PHASE1)/outputs
-	@echo "Running Spike S3 (Apple Silicon Energy Measurement in Joules)..."
-	@$(PYTHON) spikes/s3_m4_energy.py | tee $(LOGS_DIR)/spike3.log
+spike2:                ## hosted API + cache + spend cap (needs key)
+	$(RUN) spikes/s2_hosted_cache.py 2>&1 | tee $(LOGS)/spike2.log
 
-spike4:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE2)/console_logs $(CHECKPOINTS_PHASE2)/outputs
-	@echo "Running Spike S4 (MoE and Multi-Step Agent Feasibility)..."
-	@$(PYTHON) spikes/s4_moe_agent_feasibility.py | tee $(LOGS_DIR)/spike4.log
+spike2-mock:
+	$(RUN) spikes/s2_hosted_cache.py --mock 2>&1 | tee $(LOGS)/spike2_mock.log
 
-spike6:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE2)/console_logs $(CHECKPOINTS_PHASE2)/outputs
-	@echo "Running Spike S6 (Verifier Access & Prefill Scoring)..."
-	@$(PYTHON) spikes/s6_verifier_access.py | tee $(LOGS_DIR)/spike6.log
+spike3:                ## energy accounting (estimated)
+	$(RUN) spikes/s3_m4_energy.py 2>&1 | tee $(LOGS)/spike3.log
 
-# 5. Phase 2 Pipelines
-phase2-data:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE2)/console_logs $(CHECKPOINTS_PHASE2)/outputs
-	@echo "Building Phase 2 augmented corpus with group-aware splitting and held-out source..."
-	@$(PYTHON) scripts/prepare_phase2_data.py | tee $(LOGS_DIR)/phase2_data.log
+phase1: test smoke-mock spike1 spike3 smoke
 
-traces:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE2)/console_logs $(CHECKPOINTS_PHASE2)/outputs
-	@echo "Collecting real inference traces across Small, Medium, and Large tiers..."
-	@$(PYTHON) scripts/collect_traces.py --per-dataset 5 | tee $(LOGS_DIR)/collect_traces.log
+# ---------------------------------------------------------------- Phase 2
+data:                  ## re-download raw corpus from Hugging Face (not needed: data/ is committed)
+	$(PYTHON) camir/data/download_and_prep.py 2>&1 | tee $(LOGS)/data.log
 
-phase2-replay:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE2)/console_logs $(CHECKPOINTS_PHASE2)/outputs
-	@echo "Running Phase 2 trace replay, E1 table, and baseline frontiers..."
-	@$(PYTHON) scripts/run_phase2.py | tee $(LOGS_DIR)/phase2_replay.log
+phase2-data:           ## noisy twins + group-aware stratified splits + held-out IFEval
+	$(PYTHON) scripts/prepare_phase2_data.py 2>&1 | tee $(LOGS)/phase2_data.log
 
-phase2-mock:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE2)/console_logs $(CHECKPOINTS_PHASE2)/outputs
-	@echo "Running Phase 2 trace replay in mock mode..."
-	@$(PYTHON) scripts/run_phase2.py --mock | tee $(LOGS_DIR)/phase2_replay.log
+spike4:                ## MoE router access + real 2-step tool loop
+	$(RUN) spikes/s4_moe_agent_feasibility.py 2>&1 | tee $(LOGS)/spike4.log
 
-phase2: phase2-data phase2-replay
+spike6:                ## verifier access (hosted echo log-probs if key; local 7B prefill)
+	$(RUN) spikes/s6_verifier_access.py 2>&1 | tee $(LOGS)/spike6.log
 
-# 6. Phase 1 Smoke Pipeline (Exit Gate)
-smoke:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE1)/console_logs $(CHECKPOINTS_PHASE1)/outputs
-	@echo "Executing 20-Prompt Smoke Pipeline across Small (1.5B), Medium (7B), and Large (Hosted) tiers..."
-	@$(PYTHON) scripts/run_smoke.py | tee $(LOGS_DIR)/smoke.log
+PER_DATASET ?= 20
+HEAVY_PER_DATASET ?= 8
+traces:                ## resumable; safe to stop with Ctrl-C and re-run
+	@mkdir -p $(LOGS)
+	$(RUN) scripts/collect_traces.py --input data/test_group.jsonl --per-dataset $(PER_DATASET) \
+		--heavy-per-dataset $(HEAVY_PER_DATASET) --with-twins 2>&1 | tee -a $(LOGS)/collect_traces.log
 
-smoke-mock:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE1)/console_logs $(CHECKPOINTS_PHASE1)/outputs
-	@echo "Executing 20-Prompt Smoke Pipeline (Mock Mode)..."
-	@$(PYTHON) scripts/run_smoke.py --mock-local | tee $(LOGS_DIR)/smoke.log
+replay:                ## E1 table, baselines, frontier plots, verifier AUROC -> results/phase_2/
+	$(RUN) scripts/run_phase2.py 2>&1 | tee $(LOGS)/phase2_replay.log
 
-smoke-no-medium:
-	@mkdir -p $(LOGS_DIR) $(CHECKPOINTS_PHASE1)/console_logs $(CHECKPOINTS_PHASE1)/outputs
-	@echo "Executing 20-Prompt Smoke Pipeline (Small 1.5B and Large tiers)..."
-	@$(PYTHON) scripts/run_smoke.py --skip-medium | tee $(LOGS_DIR)/smoke_no_medium.log
+s5:                    ## live re-run of cached prompts vs replay
+	$(RUN) scripts/run_s5_fidelity.py --n 30 2>&1 | tee $(LOGS)/s5_fidelity.log
 
-# 7. Delete Earlier Execution Traces & Results (Clean Slate for Re-run)
-clean-results:
-	@echo "Deleting all generated trace databases, parquet exports, and old execution logs..."
-	rm -f traces/*.sqlite traces/*.parquet traces/*.sqlite-journal
-	rm -f $(LOGS_DIR)/*.log
-	rm -rf $(CHECKPOINTS_PHASE1)/console_logs/* $(CHECKPOINTS_PHASE1)/outputs/*
-	rm -rf $(CHECKPOINTS_PHASE2)/console_logs/* $(CHECKPOINTS_PHASE2)/outputs/*
-	@echo "Execution results deleted. Ready for fresh re-run."
+phase2: spike4 spike6 traces replay s5
 
-# 8. Clean Temporary Files
+all: phase1 phase2
+
+# ---------------------------------------------------------------- housekeeping
+clean-results:         ## delete generated logs/results/checkpoints (keeps trace DB: it cost compute)
+	rm -f $(LOGS)/*.log
+	rm -rf results/ checkpoints/phase_1/* checkpoints/phase_2/*
+
 clean:
-	rm -rf .pytest_cache/ htmlcov/ .coverage
-	find . -type d -name "__pycache__" -exec rm -rf {} +
+	rm -rf .pytest_cache htmlcov .coverage
+	find . -type d -name __pycache__ -prune -exec rm -rf {} +

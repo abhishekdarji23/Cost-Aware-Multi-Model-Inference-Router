@@ -1,0 +1,83 @@
+[92m─────────────────────────────────────────────────────── [0m[1;36mCAMIR Phase [0m[1;36m1[0m[1;36m smoke pipeline[0m[92m ───────────────────────────────────────────────────────[0m
+[1;36m20[0m prompts | Apple M4 [1m([0m[1;36m10[0m cores, [1;36m16.[0m0GB[1m)[0m | thermal nominal
+[33msmall[0m=[35mmlx[0m-community/Qwen2.[1;36m5[0m-[1;36m1.[0m5B-Instruct-4bit | [33mmedium[0m=[35mmlx[0m-community/Qwen2.[1;36m5[0m-7B-Instruct-4bit | large tier live: 
+accounts/fireworks/models/qwen3p8-max
+[3m                                                              Smoke trace rows                                                              [0m
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━┓
+┃[1m [0m[1mprompt                   [0m[1m [0m┃[1m [0m[1mdataset     [0m[1m [0m┃[1m [0m[1mtier  [0m[1m [0m┃[1m [0m[1mtok in/out[0m[1m [0m┃[1m [0m[1mmean lp[0m[1m [0m┃[1m [0m[1mans lp[0m[1m [0m┃[1m [0m[1mTTFT ms[0m[1m [0m┃[1m [0m[1mtotal ms[0m[1m [0m┃[1m [0m[1menergy J  [0m[1m [0m┃[1m [0m[1m$       [0m[1m [0m┃[1m [0m[1mscore  [0m[1m [0m┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━┩
+│ mmlu_professional_medici… │ mmlu         │ small  │ 282/1      │ -0.595  │ -0.595 │ 722     │ 736      │ 9.20 est   │ 0.000000 │ correct │
+│ mmlu_professional_medici… │ mmlu         │ medium │ 282/1      │ -0.006  │ -0.006 │ 2953    │ 2999     │ 37.49 est  │ 0.000000 │ correct │
+│ mmlu_professional_medici… │ mmlu         │ large  │ 287/16     │ -0.098  │ -0.001 │ 910*    │ 910      │ none       │ 0.000670 │ correct │
+│ mmlu_anatomy_0202         │ mmlu         │ small  │ 109/1      │ -0.405  │ -0.405 │ 366     │ 380      │ 4.76 est   │ 0.000000 │ correct │
+│ mmlu_anatomy_0202         │ mmlu         │ medium │ 109/1      │ -0.000  │ -0.000 │ 1325    │ 1387     │ 17.34 est  │ 0.000000 │ correct │
+│ mmlu_anatomy_0202         │ mmlu         │ large  │ 119/16     │ -0.098  │ -0.009 │ 889*    │ 889      │ none       │ 0.000334 │ correct │
+│ arc_Mercury_402634        │ arc_easy     │ small  │ 80/3       │ -0.382  │ -0.038 │ 210     │ 247      │ 3.09 est   │ 0.000000 │ correct │
+│ arc_Mercury_402634        │ arc_easy     │ medium │ 80/1       │ -0.000  │ -0.000 │ 1021    │ 1079     │ 13.49 est  │ 0.000000 │ correct │
+│ arc_Mercury_402634        │ arc_easy     │ large  │ 86/16      │ -0.112  │ -0.087 │ 845*    │ 845      │ none       │ 0.000268 │ correct │
+│ arc_VASoL_2010_3_20       │ arc_easy     │ small  │ 79/3       │ -0.376  │ -0.035 │ 142     │ 179      │ 2.24 est   │ 0.000000 │ correct │
+│ arc_VASoL_2010_3_20       │ arc_easy     │ medium │ 79/1       │ 0.000   │ 0.000  │ 1006    │ 1072     │ 13.40 est  │ 0.000000 │ correct │
+│ arc_VASoL_2010_3_20       │ arc_easy     │ large  │ 84/16      │ -0.212  │ -0.125 │ 1036*   │ 1036     │ none       │ 0.000264 │ correct │
+│ gsm8k_0671                │ gsm8k        │ small  │ 133/134    │ -0.083  │ -      │ 236     │ 2734     │ 34.18 est  │ 0.000000 │ correct │
+│ gsm8k_0671                │ gsm8k        │ medium │ 133/184    │ -0.055  │ -      │ 1683    │ 15837    │ 197.97 est │ 0.000000 │ correct │
+│ gsm8k_0671                │ gsm8k        │ large  │ 139/132    │ -0.018  │ -      │ 1819*   │ 1819     │ none       │ 0.001070 │ correct │
+│ gsm8k_0101                │ gsm8k        │ small  │ 143/147    │ -0.213  │ -      │ 376     │ 3255     │ 40.69 est  │ 0.000000 │ correct │
+│ gsm8k_0101                │ gsm8k        │ medium │ 143/170    │ -0.062  │ -      │ 1688    │ 14775    │ 184.68 est │ 0.000000 │ correct │
+│ gsm8k_0101                │ gsm8k        │ large  │ 149/113    │ -0.041  │ -      │ 1871*   │ 1871     │ none       │ 0.000976 │ correct │
+│ humaneval_HumanEval_137   │ humaneval    │ small  │ 179/384    │ -0.059  │ -      │ 437     │ 8122     │ 101.53 est │ 0.000000 │ wrong   │
+│ humaneval_HumanEval_137   │ humaneval    │ medium │ 179/74     │ -0.041  │ -      │ 2060    │ 7790     │ 97.37 est  │ 0.000000 │ correct │
+│ humaneval_HumanEval_137   │ humaneval    │ large  │ 190/221    │ -0.010  │ -      │ 2515*   │ 2515     │ none       │ 0.001706 │ correct │
+│ humaneval_HumanEval_37    │ humaneval    │ small  │ 161/59     │ -0.084  │ -      │ 376     │ 1506     │ 18.83 est  │ 0.000000 │ wrong   │
+│ humaneval_HumanEval_37    │ humaneval    │ medium │ 161/59     │ -0.021  │ -      │ 1671    │ 6255     │ 78.19 est  │ 0.000000 │ correct │
+│ humaneval_HumanEval_37    │ humaneval    │ large  │ 171/203    │ -0.011  │ -      │ 2605*   │ 2605     │ none       │ 0.001560 │ correct │
+│ mmlu_pro_007574           │ mmlu_pro     │ small  │ 250/1      │ -1.214  │ -1.214 │ 588     │ 603      │ 7.54 est   │ 0.000000 │ wrong   │
+│ mmlu_pro_007574           │ mmlu_pro     │ medium │ 250/1      │ -0.477  │ -0.477 │ 2701    │ 2747     │ 34.33 est  │ 0.000000 │ wrong   │
+│ mmlu_pro_007574           │ mmlu_pro     │ large  │ 267/16     │ -0.097  │ -0.462 │ 958*    │ 958      │ none       │ 0.000630 │ correct │
+│ mmlu_pro_009274           │ mmlu_pro     │ small  │ 290/8      │ -0.556  │ -0.945 │ 419     │ 520      │ 6.51 est   │ 0.000000 │ correct │
+│ mmlu_pro_009274           │ mmlu_pro     │ medium │ 290/1      │ -0.311  │ -0.311 │ 3202    │ 3248     │ 40.60 est  │ 0.000000 │ wrong   │
+│ mmlu_pro_009274           │ mmlu_pro     │ large  │ 297/16     │ -0.354  │ -1.634 │ 2204*   │ 2204     │ none       │ 0.000690 │ wrong   │
+│ wildchat_00150            │ wildchat     │ small  │ 845/24     │ -0.202  │ -      │ 1796    │ 2251     │ 28.14 est  │ 0.000000 │ n/a     │
+│ wildchat_00150            │ wildchat     │ medium │ 845/256    │ -0.067  │ -      │ 8803    │ 28957    │ 361.96 est │ 0.000000 │ n/a     │
+│ wildchat_00150            │ wildchat     │ large  │ 849/109    │ -0.152  │ -      │ 1860*   │ 1860     │ none       │ 0.002352 │ n/a     │
+│ wildchat_00237            │ wildchat     │ small  │ 53/100     │ -0.552  │ -      │ 134     │ 2097     │ 26.21 est  │ 0.000000 │ n/a     │
+│ wildchat_00237            │ wildchat     │ medium │ 53/184     │ -0.379  │ -      │ 760     │ 16412    │ 205.15 est │ 0.000000 │ n/a     │
+│ wildchat_00237            │ wildchat     │ large  │ 57/256     │ -0.152  │ -      │ 3238*   │ 3238     │ none       │ 0.001650 │ n/a     │
+│ bigcodebench_BigCodeBenc… │ bigcodebench │ small  │ 168/148    │ -0.147  │ -      │ 551     │ 3558     │ 44.48 est  │ 0.000000 │ n/a     │
+│ bigcodebench_BigCodeBenc… │ bigcodebench │ medium │ 168/167    │ -0.066  │ -      │ 2130    │ 16627    │ 207.83 est │ 0.000000 │ n/a     │
+│ bigcodebench_BigCodeBenc… │ bigcodebench │ large  │ 178/154    │ -0.023  │ -      │ 1796*   │ 1796     │ none       │ 0.001280 │ n/a     │
+│ bigcodebench_BigCodeBenc… │ bigcodebench │ small  │ 173/136    │ -0.053  │ -      │ 484     │ 3712     │ 46.40 est  │ 0.000000 │ wrong   │
+│ bigcodebench_BigCodeBenc… │ bigcodebench │ medium │ 173/138    │ -0.017  │ -      │ 2223    │ 19716    │ 246.45 est │ 0.000000 │ correct │
+│ bigcodebench_BigCodeBenc… │ bigcodebench │ large  │ 184/152    │ -0.005  │ -      │ 1923*   │ 1923     │ none       │ 0.001280 │ correct │
+│ ifeval_0033               │ ifeval       │ small  │ 92/181     │ -0.454  │ -      │ 209     │ 4135     │ 51.69 est  │ 0.000000 │ wrong   │
+│ ifeval_0033               │ ifeval       │ medium │ 92/29      │ -0.589  │ -      │ 1471    │ 3870     │ 48.38 est  │ 0.000000 │ wrong   │
+│ ifeval_0033               │ ifeval       │ large  │ 96/56      │ -0.250  │ -      │ 1407*   │ 1407     │ none       │ 0.000528 │ wrong   │
+│ ifeval_0092               │ ifeval       │ small  │ 83/384     │ -0.062  │ -      │ 251     │ 8447     │ 105.59 est │ 0.000000 │ correct │
+│ ifeval_0092               │ ifeval       │ medium │ 83/143     │ -0.475  │ -      │ 2191    │ 16817    │ 210.21 est │ 0.000000 │ correct │
+│ ifeval_0092               │ ifeval       │ large  │ 87/384     │ -0.150  │ -      │ 3877*   │ 3877     │ none       │ 0.002478 │ correct │
+│ arc_MCAS_1999_8_10        │ arc_easy     │ small  │ 79/1       │ -0.016  │ -0.016 │ 326     │ 375      │ 4.68 est   │ 0.000000 │ correct │
+│ arc_MCAS_1999_8_10        │ arc_easy     │ medium │ 79/15      │ -0.039  │ 0.000  │ 1131    │ 2562     │ 32.03 est  │ 0.000000 │ correct │
+│ arc_MCAS_1999_8_10        │ arc_easy     │ large  │ 88/16      │ -0.147  │ -0.056 │ 1068*   │ 1068     │ none       │ 0.000272 │ correct │
+│ mmlu_professional_accoun… │ mmlu         │ small  │ 137/1      │ -0.274  │ -0.274 │ 268     │ 281      │ 3.51 est   │ 0.000000 │ wrong   │
+│ mmlu_professional_accoun… │ mmlu         │ medium │ 137/1      │ -0.264  │ -0.264 │ 1758    │ 1809     │ 22.61 est  │ 0.000000 │ correct │
+│ mmlu_professional_accoun… │ mmlu         │ large  │ 144/16     │ -0.064  │ -0.053 │ 792*    │ 792      │ none       │ 0.000384 │ correct │
+│ gsm8k_0994                │ gsm8k        │ small  │ 163/190    │ -0.164  │ -      │ 276     │ 4080     │ 51.00 est  │ 0.000000 │ correct │
+│ gsm8k_0994                │ gsm8k        │ medium │ 163/266    │ -0.073  │ -      │ 2061    │ 23430    │ 292.88 est │ 0.000000 │ correct │
+│ gsm8k_0994                │ gsm8k        │ large  │ 169/124    │ -0.026  │ -      │ 2200*   │ 2200     │ none       │ 0.001082 │ correct │
+│ humaneval_HumanEval_66    │ humaneval    │ small  │ 158/24     │ -0.101  │ -      │ 454     │ 903      │ 11.29 est  │ 0.000000 │ correct │
+│ humaneval_HumanEval_66    │ humaneval    │ medium │ 158/24     │ -0.003  │ -      │ 1831    │ 3774     │ 47.17 est  │ 0.000000 │ correct │
+│ humaneval_HumanEval_66    │ humaneval    │ large  │ 166/140    │ -0.001  │ -      │ 1810*   │ 1810     │ none       │ 0.001172 │ correct │
+└───────────────────────────┴──────────────┴────────┴────────────┴─────────┴────────┴─────────┴──────────┴────────────┴──────────┴─────────┘
+
+Mode: REAL models
+Tiers: [33msmall[0m=[35mmlx[0m-community/Qwen2.[1;36m5[0m-[1;36m1.[0m5B-Instruct-4bit, [33mmedium[0m=[35mmlx[0m-community/Qwen2.[1;36m5[0m-7B-Instruct-4bit; large tier live: 
+accounts/fireworks/models/qwen3p8-max
+Prompts: [1;36m20[0m
+Trace rows validated against TraceRow contract: [1;36m60[0m
+New rows this run: [1;36m58[0m; served from cache: [1;36m2[0m
+Verification rows [1m([0mmedium scores small, prefill only[1m)[0m: [1;36m20[0m
+Scorable answers: [1;36m51[0m; correct: [1;36m40[0m
+SQLite: traces/smoke_traces.sqlite [1m([0m[1;36m60[0m rows[1m)[0m; Parquet: traces/smoke_traces.parquet
+Energy: estimated [1m([0m[1;36m12.5[0m W x time[1m)[0m on local rows; none on hosted/mock rows.
+TTFT marked * = not measured [1m([0mnon-streaming hosted call[1m)[0m.
+
+[1;32mSmoke pipeline OK[0m -> checkpoints/phase_1/outputs/smoke_summary.txt

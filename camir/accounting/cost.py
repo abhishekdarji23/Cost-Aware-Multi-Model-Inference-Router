@@ -4,6 +4,7 @@ Calculates token-based dollar costs based on published tariffs.
 Local tiers are recorded as $0.00 token cost.
 """
 
+import os
 from typing import Dict, Tuple
 
 # Pricing in USD per 1 Million tokens: (input_price_per_1M, output_price_per_1M)
@@ -35,8 +36,14 @@ def calculate_token_cost(model_id: str, prompt_tokens: int, output_tokens: int) 
     Formula: (prompt_tokens / 1e6 * input_price) + (output_tokens / 1e6 * output_price)
     """
     key = model_id.lower().strip()
-    if key.startswith("mlx-") or "local" in key:
+    if key.startswith("mlx-") or "local" in key or key.startswith("mock/"):
         return 0.0
+
+    # Real provider prices from .env take precedence over the catalog (locked Phase 2 decision)
+    env_in, env_out = os.getenv("HOSTED_PRICE_INPUT_PER_M"), os.getenv("HOSTED_PRICE_OUTPUT_PER_M")
+    if env_in and env_out and key == os.getenv("HOSTED_MODEL_ID", "").lower().strip():
+        cost = prompt_tokens / 1e6 * float(env_in) + output_tokens / 1e6 * float(env_out)
+        return round(cost, 8)
 
     pricing = MODEL_PRICING_CATALOG.get(key)
     if not pricing:

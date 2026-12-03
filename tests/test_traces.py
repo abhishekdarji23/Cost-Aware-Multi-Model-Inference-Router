@@ -1,161 +1,74 @@
-"""Unit tests for trace schema, hashing, and trace store."""
+"""Trace contract, config hash and store/cache behaviour."""
 
-from pathlib import Path
-import tempfile
 import pytest
 from pydantic import ValidationError
 
-from camir.traces.schema import TimingBreakdown, TokenLogprob, TraceRow
+from camir.tiers.mock import MockTier
+from camir.traces.collector import TraceCollector, answer_letter_logprob, tier_config_hash
+from camir.traces.schema import TokenLogprob, TraceRow
 from camir.traces.store import TraceStore
-from camir.utils.hashing import compute_config_hash, get_library_versions
+from camir.utils.hashing import compute_config_hash
+
+
+def _row(**kw):
+    base = dict(trace_id="t1", prompt_id="p1", dataset="arc_easy", tier="small", model_id="m",
+                config_hash="h", prompt_text="q", output_text="B", prompt_tokens=5, output_tokens=1)
+    base.update(kw)
+    return TraceRow(**base)
 
 
 def test_trace_row_validation():
-    # Valid row with answer_token_logprob, energy_method, and cache_disabled
-    row = TraceRow(
-        trace_id="test-uuid-1",
-        prompt_id="arc_001",
-        dataset="arc_easy",
-        tier="small",
-        model_id="Qwen/Qwen2.5-1.5B-Instruct-4bit",
-        config_hash="abc123hash",
-        prompt_text="What is 2+2?",
-        output_text="4",
-        prompt_tokens=5,
-        output_tokens=1,
-        answer_token_logprob=-0.1234,
-        cost_usd=0.0,
-        t_prefill_s=0.01,
-        t_ttft_s=0.015,
-        t_decode_s=0.005,
-        t_total_s=0.02,
-        tpot_s=0.005,
-        energy_j=0.45,
-        energy_method="estimated",
-        cache_disabled=True,
-    )
-    assert row.tier == "small"
-    assert row.cost_usd == 0.0
-    assert row.answer_token_logprob == -0.1234
-    assert row.energy_method == "estimated"
-    assert row.cache_disabled is True
-
-    # Invalid tier
+    assert _row(tier="SMALL").tier == "small"
     with pytest.raises(ValidationError):
-        TraceRow(
-            trace_id="test-uuid-2",
-            prompt_id="arc_001",
-            dataset="arc_easy",
-            tier="giant",  # Invalid!
-            model_id="test",
-            config_hash="abc",
-            prompt_text="test",
-            output_text="test",
-            prompt_tokens=1,
-            output_tokens=1,
-            cost_usd=0.0,
-            t_prefill_s=0.01,
-            t_ttft_s=0.01,
-            t_decode_s=0.01,
-            t_total_s=0.02,
-            tpot_s=0.01,
-        )
+        _row(tier="huge")
+    with pytest.raises(ValidationError):
+        _row(energy_method="guessed")
 
 
-def test_config_hash_covers_all_fields():
-    """Verify config_hash covers model, quantization, max tokens, temperature, prompt template, and library versions."""
-    base_config = {
-        "model_id": "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
-        "quantization": "4bit",
-        "max_tokens": 64,
-        "temperature": 0.0,
-        "seed": 42,
-        "prompt_template": "chat_template_v1",
-        "library_versions": {"mlx": "0.22.0", "python": "3.11.0"},
-    }
-    base_hash = compute_config_hash(base_config)
-    assert len(base_hash) == 16
-
-    # 1. Altering model must change hash
-    c_model = dict(base_config, model_id="mlx-community/Qwen2.5-7B-Instruct-4bit")
-    assert compute_config_hash(c_model) != base_hash
-
-    # 2. Altering quantization must change hash
-    c_quant = dict(base_config, quantization="8bit")
-    assert compute_config_hash(c_quant) != base_hash
-
-    # 3. Altering max_tokens must change hash
-    c_tokens = dict(base_config, max_tokens=128)
-    assert compute_config_hash(c_tokens) != base_hash
-
-    # 4. Altering temperature must change hash
-    c_temp = dict(base_config, temperature=0.7)
-    assert compute_config_hash(c_temp) != base_hash
-
-    # 5. Altering prompt_template must change hash
-    c_tpl = dict(base_config, prompt_template="chat_template_v2")
-    assert compute_config_hash(c_tpl) != base_hash
-
-    # 6. Altering library_versions must change hash
-    c_ver = dict(base_config, library_versions={"mlx": "0.23.0", "python": "3.11.0"})
-    assert compute_config_hash(c_ver) != base_hash
-
-    # 7. Altering hardware_profile must change hash
-    c_hw = dict(base_config, hardware_profile="nvidia")
-    assert compute_config_hash(c_hw) != base_hash
+def test_config_hash_covers_every_field():
+    base = {"model_id": "m", "quantization": "4bit", "backend": "mlx", "max_tokens": 16, "temperature": 0.0,
+            "seed": 42, "prompt_template": "chat_v2", "hardware_profile": "apple_silicon",
+            "library_versions": {"mlx": "1"}}
+    h = compute_config_hash(base)
+    assert compute_config_hash(dict(base)) == h  # deterministic
+    for k, v in [("model_id", "m2"), ("quantization", "8bit"), ("backend", "llama.cpp"), ("max_tokens", 32),
+                 ("temperature", 0.7), ("seed", 1), ("prompt_template", "other"),
+                 ("hardware_profile", "nvidia"), ("library_versions", {"mlx": "2"})]:
+        assert compute_config_hash({**base, k: v}) != h, k
 
 
+def test_store_roundtrip_and_uniqueness(tmp_path):
+    s = TraceStore(tmp_path / "t.sqlite")
+    r = _row(mean_logprob=-0.2, ttft_measured=False)
+    assert s.save_trace(r) is True
+    assert s.save_trace(_row(trace_id="t2")) is False  # same (prompt, tier, config) -> rejected
+    back = s.get_trace("p1", "small", "h")
+    assert back.mean_logprob == -0.2 and back.ttft_measured is False and back.cache_disabled is True
+    assert s.export_to_parquet(tmp_path / "t.parquet") == 1
 
-def test_trace_store_lifecycle():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test_traces.sqlite"
-        store = TraceStore(db_path=db_path)
 
-        row1 = TraceRow(
-            trace_id="trace-001",
-            prompt_id="prompt-A",
-            dataset="mmlu",
-            tier="medium",
-            model_id="mlx-community/Qwen2.5-7B-Instruct-4bit",
-            config_hash="hash-1",
-            prompt_text="What is mitosis?",
-            output_text="Cell division",
-            prompt_tokens=10,
-            output_tokens=5,
-            answer_token_logprob=-0.045,
-            cost_usd=0.0,
-            t_prefill_s=0.02,
-            t_ttft_s=0.025,
-            t_decode_s=0.05,
-            t_total_s=0.07,
-            tpot_s=0.0125,
-            energy_j=1.2,
-            energy_method="estimated",
-            cache_disabled=True,
-        )
+def test_collector_is_resumable_and_records_signals(tmp_path):
+    s = TraceStore(tmp_path / "t.sqlite")
+    small, med = MockTier("small"), MockTier("medium")
+    c = TraceCollector(s, small_tier=small, medium_tier=med, verifier_tier=med)
+    item = {"prompt_id": "p1", "dataset": "arc_easy", "scorer": "multiple_choice", "prompt": "Q?\nChoices:\n(A) x\nAnswer:"}
+    rows = c.collect_prompt_traces(item, verify_small=True)
+    assert [r.tier for r in rows] == ["small", "medium"]
+    assert all(r.mean_logprob is not None and r.token_logprobs_json for r in rows)
+    assert rows[0].answer_token_logprob is not None  # MC prompt -> letter log-prob stored
+    assert len(s.get_all_verifications()) == 1
+    assert c.new_rows == 2
+    c.collect_prompt_traces(item, verify_small=True)  # second run: all from cache
+    assert c.new_rows == 2 and c.cache_hits == 2
+    assert s.count_traces() == 2 and len(s.get_all_verifications()) == 1
 
-        # Insert row1
-        assert store.save_trace(row1) is True
-        assert store.count_traces() == 1
 
-        # Duplicate insert without overwrite should be ignored
-        assert store.save_trace(row1, overwrite=False) is False
-        assert store.count_traces() == 1
+def test_config_hash_depends_on_token_budget():
+    t = MockTier("small")
+    assert tier_config_hash(t, 16) != tier_config_hash(t, 320)
 
-        # Lookup
-        cached = store.get_trace(prompt_id="prompt-A", tier="medium", config_hash="hash-1")
-        assert cached is not None
-        assert cached.trace_id == "trace-001"
-        assert cached.output_text == "Cell division"
-        assert cached.answer_token_logprob == -0.045
-        assert cached.energy_method == "estimated"
-        assert cached.cache_disabled is True
 
-        # Non-existent lookup
-        assert store.get_trace(prompt_id="prompt-B", tier="medium", config_hash="hash-1") is None
-
-        # Parquet export
-        parquet_path = Path(tmpdir) / "test_export.parquet"
-        exported_count = store.export_to_parquet(parquet_path)
-        assert exported_count == 1
-        assert parquet_path.exists()
+def test_answer_letter_logprob():
+    lps = [TokenLogprob(token_id=1, token_str="The", logprob=-1.0), TokenLogprob(token_id=2, token_str=" B", logprob=-0.3)]
+    assert answer_letter_logprob(lps) == -0.3
+    assert answer_letter_logprob([TokenLogprob(token_id=1, token_str="Because", logprob=-1.0)]) is None

@@ -1,6 +1,7 @@
 """Hardware and environmental monitoring utilities for Apple Silicon."""
 
 import os
+import re
 import platform
 import subprocess
 from typing import Dict, Any
@@ -69,10 +70,12 @@ def get_thermal_state() -> str:
             stderr=subprocess.DEVNULL,
             text=True
         )
-        if "CPU_Speed_Limit" in out:
-            # If speed limit is 100%, throttling is nominal
-            return "nominal" if "100" in out else "fair"
-        return "nominal"
+        m = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", out)
+        if m:
+            limit = int(m.group(1))
+            return "nominal" if limit >= 100 else ("fair" if limit >= 80 else "serious")
+        # pmset prints no speed limit when no thermal warning has been recorded
+        return "nominal" if "No thermal warning level has been recorded" in out or not out.strip() else "unknown"
     except Exception:
-        return "nominal"
+        return "unknown"
 

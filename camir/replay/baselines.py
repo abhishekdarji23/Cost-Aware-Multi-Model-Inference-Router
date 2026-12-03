@@ -1,220 +1,219 @@
-"""Baseline and router policies for CAMIR replay evaluation (Phase 2).
+"""Phase 2 baseline routing policies, replayed over cached traces.
 
-Implements the eight baselines specified in Coding Plan v3 in order:
-1. always-small: Routes every query to the local 1.5B tier.
-2. always-medium: Routes every query to the local 7B tier.
-3. always-large: Routes every query to the hosted API tier.
-4. random-mix: Routes queries according to a fixed probability distribution.
-5. oracle: Selects the lowest-cost tier that correctly answers the query.
-6. logprob-cascade: Tries Small first; escalates to Large if logprob < threshold.
-7. complexity-router: Heuristic routing inspired by LiteLLM documentation.
-8. feature-router: Feature-based linear classifier on prompt structural signals.
+A policy sees one prompt (its text and the cached per-tier outcomes) and returns the ordered list
+of tiers it *calls*. The last tier's answer is served. Earlier calls are wasted work (a rejected
+small attempt in a cascade) and are paid for in dollars, seconds and joules separately.
+
+Baselines, in Coding Plan v3 order:
+  always-small / always-medium / always-large, random mix, oracle,
+  log-prob cascade, complexity-tier router (rule-based, LiteLLM-style; re-implemented, not
+  LiteLLM code), feature router (logistic regression on prompt features, cross-fitted).
+
+Policies that need the "top" tier use the largest tier that has traces (large if collected,
+otherwise medium), so the same code runs with or without the hosted tier.
 """
 
-from abc import ABC, abstractmethod
 import math
 import random
 import re
-from typing import Any, Dict, Optional, Tuple
-from camir.evaluation.scorers import score_prediction
-from camir.traces.schema import TraceRow
+from abc import ABC, abstractmethod
+from typing import Dict, List, Optional, Sequence
+
+import numpy as np
+
+TIER_ORDER = ("small", "medium", "large")
+
+
+def top_tier(available: Sequence[str]) -> str:
+    return [t for t in TIER_ORDER if t in available][-1]
 
 
 class BasePolicy(ABC):
-    """Abstract interface for all routing policies evaluated in replay."""
-
     @property
     @abstractmethod
-    def name(self) -> str:
-        """Name of the routing policy."""
-        pass
+    def name(self) -> str: ...
 
     @abstractmethod
-    def route(
-        self,
-        prompt_item: Dict[str, Any],
-        traces: Dict[str, TraceRow],
-    ) -> Tuple[str, TraceRow, Dict[str, Any]]:
-        """Determine routing tier and return (chosen_tier, resulting_trace, metadata)."""
-        pass
+    def calls(self, item: Dict, outcomes: Dict[str, Dict], available: Sequence[str]) -> List[str]:
+        """Ordered tiers called for this prompt; the last one is served."""
 
 
-class AlwaysSmallPolicy(BasePolicy):
+class AlwaysTierPolicy(BasePolicy):
+    def __init__(self, tier: str):
+        self.tier = tier
+
     @property
     def name(self) -> str:
-        return "always-small"
+        return f"always-{self.tier}"
 
-    def route(self, prompt_item: Dict[str, Any], traces: Dict[str, TraceRow]):
-        row = traces.get("small") or list(traces.values())[0]
-        return "small", row, {"escalated": False, "tax_paid": 0.0}
-
-
-class AlwaysMediumPolicy(BasePolicy):
-    @property
-    def name(self) -> str:
-        return "always-medium"
-
-    def route(self, prompt_item: Dict[str, Any], traces: Dict[str, TraceRow]):
-        row = traces.get("medium") or traces.get("small") or list(traces.values())[0]
-        return "medium", row, {"escalated": False, "tax_paid": 0.0}
+    def calls(self, item, outcomes, available):
+        return [self.tier]
 
 
-class AlwaysLargePolicy(BasePolicy):
-    @property
-    def name(self) -> str:
-        return "always-large"
+def AlwaysSmallPolicy():  # noqa: N802 - kept for readability in scripts/tests
+    return AlwaysTierPolicy("small")
 
-    def route(self, prompt_item: Dict[str, Any], traces: Dict[str, TraceRow]):
-        row = traces.get("large") or list(traces.values())[0]
-        return "large", row, {"escalated": False, "tax_paid": 0.0}
+
+def AlwaysMediumPolicy():  # noqa: N802
+    return AlwaysTierPolicy("medium")
+
+
+def AlwaysLargePolicy():  # noqa: N802
+    return AlwaysTierPolicy("large")
 
 
 class RandomMixPolicy(BasePolicy):
-    """Randomly distributes traffic according to specified tier weights."""
+    """Each prompt goes to a tier drawn at random (fixed seed) with the given weights."""
 
-    def __init__(self, p_small: float = 0.50, p_medium: float = 0.30, p_large: float = 0.20, seed: int = 42):
-        self.p_small = p_small
-        self.p_med = p_medium
-        self.p_large = p_large
-        self.rng = random.Random(seed)
+    def __init__(self, weights: Optional[Dict[str, float]] = None, seed: int = 42):
+        self.weights = weights
+        self.seed = seed
+        self._rng = random.Random(seed)
 
     @property
     def name(self) -> str:
         return "random-mix"
 
-    def route(self, prompt_item: Dict[str, Any], traces: Dict[str, TraceRow]):
-        val = self.rng.random()
-        if val < self.p_small and "small" in traces:
-            chosen = "small"
-        elif val < (self.p_small + self.p_med) and "medium" in traces:
-            chosen = "medium"
-        else:
-            chosen = "large" if "large" in traces else list(traces.keys())[0]
+    def reset(self):
+        self._rng = random.Random(self.seed)
 
-        row = traces.get(chosen) or list(traces.values())[0]
-        return chosen, row, {"escalated": False, "tax_paid": 0.0}
+    def calls(self, item, outcomes, available):
+        w = self.weights or {t: 1.0 for t in available}
+        tiers = [t for t in available if w.get(t, 0) > 0]
+        return [self._rng.choices(tiers, weights=[w[t] for t in tiers])[0]]
 
 
 class OraclePolicy(BasePolicy):
-    """Cheapest tier that answers the query correctly. Upper bound on cost-accuracy."""
+    """Cheapest tier whose answer is correct (needs ground truth: an upper bound, not a router)."""
 
     @property
     def name(self) -> str:
         return "oracle"
 
-    def route(self, prompt_item: Dict[str, Any], traces: Dict[str, TraceRow]):
-        dataset = prompt_item["dataset"]
-        ref = prompt_item.get("reference_answer", "")
-        meta = prompt_item.get("metadata", {})
-
-        # Order by cost: small ($0.00), medium ($0.00), large ($$$)
-        ordered_tiers = ["small", "medium", "large"]
-        for tier in ordered_tiers:
-            if tier in traces:
-                row = traces[tier]
-                if score_prediction(dataset, row.output_text, ref, meta):
-                    return tier, row, {"oracle_matched": True, "escalated": False}
-
-        # If none correct, route to cheapest tier
-        chosen = "small" if "small" in traces else list(traces.keys())[0]
-        return chosen, traces[chosen], {"oracle_matched": False, "escalated": False}
+    def calls(self, item, outcomes, available):
+        for t in [t for t in TIER_ORDER if t in available]:
+            if outcomes[t]["correct"] is True:
+                return [t]
+        return [[t for t in TIER_ORDER if t in available][0]]
 
 
 class LogprobCascadePolicy(BasePolicy):
-    """Cascading router: tries Small; escalates to Large if confidence < tau."""
+    """Run small; accept its answer if signal >= tau, else escalate to the top tier.
 
-    def __init__(self, threshold_min_lp: float = -0.65):
-        self.tau = threshold_min_lp
+    signal is one of: mean_logprob, min_logprob, mean_top2_margin, answer_token_logprob
+    (answer_token_logprob falls back to mean_logprob for non-multiple-choice prompts).
+    """
+
+    def __init__(self, tau: float, signal: str = "mean_logprob", target: Optional[str] = None):
+        self.tau = tau
+        self.signal = signal
+        self.target = target
 
     @property
     def name(self) -> str:
-        return f"logprob-cascade (tau={self.tau})"
+        return f"logprob-cascade({self.signal}>={self.tau:g})"
 
-    def route(self, prompt_item: Dict[str, Any], traces: Dict[str, TraceRow]):
-        row_s = traces.get("small")
-        row_l = traces.get("large")
+    def score(self, small: Dict) -> float:
+        v = small.get(self.signal)
+        if v is None and self.signal == "answer_token_logprob":
+            v = small.get("mean_logprob")
+        return -math.inf if v is None else float(v)
 
-        if not row_s or not row_l:
-            fallback = row_l or row_s or list(traces.values())[0]
-            return "large", fallback, {"escalated": False}
+    def calls(self, item, outcomes, available):
+        target = self.target or top_tier(available)
+        if self.score(outcomes["small"]) >= self.tau:
+            return ["small"]
+        return ["small", target]
 
-        # Confidence signal: min token logprob or mean logprob
-        conf = row_s.min_logprob if row_s.min_logprob is not None else (row_s.mean_logprob or -1.0)
 
-        if conf >= self.tau:
-            # Small tier accepted: zero escalation tax
-            return "small", row_s, {"escalated": False, "confidence": conf}
-        else:
-            # Escalated to Large: incurs escalation tax (wasted small work)
-            escalated_meta = {
-                "escalated": True,
-                "wasted_cost_usd": row_s.cost_usd,
-                "wasted_latency_s": row_s.t_total_s,
-                "wasted_energy_j": row_s.energy_j or 0.0,
-                "confidence": conf,
-            }
-            return "large", row_l, escalated_meta
+# ---------------------------------------------------------------------------- complexity router
+_CODE_RE = re.compile(r"\b(def|class|import|return|function|python|code|implement)\b|```", re.I)
+_MATH_RE = re.compile(r"\d+\s*[\+\-\*/=]\s*\d+|\\frac|\bsolve\b|\bcalculate\b|\bhow many\b|\bhow much\b", re.I)
+_REASON_RE = re.compile(r"\b(explain|prove|why|step by step|analy[sz]e|compare|derive)\b", re.I)
+
+
+def complexity_score(prompt: str) -> int:
+    """0-4: long prompt, code, math, reasoning keywords (one point each; length counts up to 2)."""
+    n_words = len(prompt.split())
+    s = (n_words > 120) + (n_words > 300)
+    s += bool(_CODE_RE.search(prompt)) + bool(_MATH_RE.search(prompt)) + bool(_REASON_RE.search(prompt))
+    return int(s)
 
 
 class ComplexityRouterPolicy(BasePolicy):
-    """Rule-based routing heuristic inspired by LiteLLM router documentation.
-    
-    Routes to Large if prompt is long, contains code tokens, or math symbols;
-    routes simple factual prompts to Small.
+    """Rule-based complexity tiers: SIMPLE -> small, MEDIUM -> medium, COMPLEX -> top tier.
+
+    Modelled on the idea of complexity-tier routing in gateways such as LiteLLM. This is our own
+    re-implementation of the idea with hand-set rules; it is not LiteLLM's code.
     """
 
-    def __init__(self, char_length_threshold: int = 150):
-        self.length_thresh = char_length_threshold
+    def __init__(self, simple_max: int = 0, medium_max: int = 1):
+        self.simple_max = simple_max
+        self.medium_max = medium_max
 
     @property
     def name(self) -> str:
-        return "complexity-router (LiteLLM-style)"
+        return "complexity-router (LiteLLM-style, re-impl.)"
 
-    def route(self, prompt_item: Dict[str, Any], traces: Dict[str, TraceRow]):
-        text = prompt_item["prompt"]
-        
-        # Complexity signals
-        is_long = len(text) > self.length_thresh
-        has_code = bool(re.search(r"\b(def|import|class|return|lambda|function)\b", text))
-        has_math = bool(re.search(r"(\$|\\frac|\bcalculate\b|\bformula\b|\=|\bprobability\b)", text, re.IGNORECASE))
+    def calls(self, item, outcomes, available):
+        s = complexity_score(item["prompt"])
+        if s <= self.simple_max:
+            return ["small"]
+        if s <= self.medium_max and "medium" in available:
+            return ["medium"]
+        return [top_tier(available)]
 
-        if (is_long or has_code or has_math) and "large" in traces:
-            chosen = "large"
-        else:
-            chosen = "small" if "small" in traces else list(traces.keys())[0]
 
-        return chosen, traces[chosen], {"is_complex": (is_long or has_code or has_math)}
+# ---------------------------------------------------------------------------- feature router
+def prompt_features(prompt: str) -> np.ndarray:
+    words = prompt.split()
+    return np.array(
+        [
+            1.0,
+            math.log1p(len(words)),
+            math.log1p(sum(c.isdigit() for c in prompt)),
+            float(bool(_CODE_RE.search(prompt))),
+            float(bool(_MATH_RE.search(prompt))),
+            float(bool(_REASON_RE.search(prompt))),
+            float("Choices:" in prompt),
+            math.log1p(prompt.count("\n")),
+        ]
+    )
+
+
+def fit_logistic(X: np.ndarray, y: np.ndarray, l2: float = 1.0, iters: int = 500, lr: float = 0.5) -> np.ndarray:
+    mu, sd = X[:, 1:].mean(0), X[:, 1:].std(0) + 1e-9
+    Xs = np.hstack([X[:, :1], (X[:, 1:] - mu) / sd])
+    w = np.zeros(X.shape[1])
+    for _ in range(iters):
+        p = 1 / (1 + np.exp(-Xs @ w))
+        grad = Xs.T @ (p - y) / len(y) + l2 * np.r_[0, w[1:]] / len(y)
+        w -= lr * grad
+    return np.r_[w, mu, sd]
+
+
+def predict_logistic(params: np.ndarray, X: np.ndarray) -> np.ndarray:
+    k = X.shape[1]
+    w, mu, sd = params[:k], params[k : 2 * k - 1], params[2 * k - 1 :]
+    Xs = np.hstack([X[:, :1], (X[:, 1:] - mu) / sd])
+    return 1 / (1 + np.exp(-Xs @ w))
 
 
 class FeatureRouterPolicy(BasePolicy):
-    """Linear feature classifier predicting Small tier success probability."""
+    """Predict P(small is correct) from prompt features; send to small if >= threshold.
 
-    def __init__(self, threshold: float = 0.50):
+    p_small must be supplied per prompt_id (see replay.engine.crossfit_feature_router), so the
+    prediction for a prompt never comes from a model that saw that prompt's group.
+    """
+
+    def __init__(self, p_small: Dict[str, float], threshold: float = 0.5):
+        self.p_small = p_small
         self.threshold = threshold
 
     @property
     def name(self) -> str:
-        return f"feature-router (thresh={self.threshold})"
+        return f"feature-router(p>={self.threshold:g})"
 
-    def _extract_features(self, prompt: str) -> float:
-        """Lightweight linear combination of prompt structural features."""
-        length_score = -0.01 * len(prompt.split())
-        digit_count = sum(c.isdigit() for c in prompt)
-        math_score = -0.15 * digit_count
-        punct_score = -0.05 * sum(prompt.count(p) for p in "?!;,")
-        base_bias = 0.85
-        logit = base_bias + length_score + math_score + punct_score
-        # Sigmoid
-        prob = 1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, logit))))
-        return prob
-
-    def route(self, prompt_item: Dict[str, Any], traces: Dict[str, TraceRow]):
-        p_small_success = self._extract_features(prompt_item["prompt"])
-        if p_small_success >= self.threshold and "small" in traces:
-            chosen = "small"
-        elif "large" in traces:
-            chosen = "large"
-        else:
-            chosen = list(traces.keys())[0]
-
-        return chosen, traces[chosen], {"predicted_success_prob": p_small_success}
+    def calls(self, item, outcomes, available):
+        p = self.p_small.get(item["prompt_id"], 0.0)
+        return ["small"] if p >= self.threshold else [top_tier(available)]

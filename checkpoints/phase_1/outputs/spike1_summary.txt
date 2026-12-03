@@ -1,7 +1,7 @@
 ================================================================================
 CAMIR PHASE 1 CHECKPOINT: SPIKE1_SUMMARY
 ================================================================================
-Timestamp (UTC): 2026-10-29 08:30:59 UTC
+Timestamp (UTC): 2026-12-03 06:44:04 UTC
 Hardware:        Apple M4 (10 cores, 16.0GB)
 Thermal State:   nominal
 --------------------------------------------------------------------------------
@@ -11,15 +11,15 @@ METADATA & PARAMETERS:
 ================================================================================
 Spike S1 Findings:
 - Model: mlx-community/Qwen2.5-1.5B-Instruct-4bit
-- Load Latency: 3.378 s (isolated)
-- Generation Latency: 586.3 ms
-- TTFT: 94.7 ms
-- TPOT: 15.86 ms/token
-- Energy: 7.3291 J (estimated, 12.5 W active)
+- Load Latency: 2.074 s (isolated)
+- Generation Latency: 850.5 ms
+- TTFT: 392.4 ms
+- TPOT: 21.81 ms/token
+- Energy: 10.6311 J (estimated, 12.5 W active)
 - Cache Disabled: True
 - Extracted Tokens Preview:
-  ' B': logprob=-0.8125, margin=0.0938
-  '\n': logprob=-0.8125, margin=0.4844
-  'Explanation': logprob=-0.7188, margin=1.3906
-  ':': logprob=-0.4844, margin=1.0781
-  ' The': logprob=-0.6719, margin=0.1875
+  'The': logprob=-0.1032, margin=3.0
+  ' powerhouse': logprob=-0.0841, margin=2.51562
+  ' of': logprob=-0.0001, margin=11.35938
+  ' the': logprob=-0.0042, margin=5.5
+  ' cell': logprob=-0.0001, margin=10.70312

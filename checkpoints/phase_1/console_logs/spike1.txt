@@ -1,13 +1,6 @@
-─────────────────────────────── Spike S1: MLX-LM Log-prob & Margin Extraction ────────────────────────────────
+───────────────────────────────── Spike S1: MLX-LM Log-prob & Margin Extraction ─────────────────────────────────
 Loading model: mlx-community/Qwen2.5-1.5B-Instruct-4bit...
-Downloading bytes:           |  0.00B            
-Reconstructing (incomplete total...): |          |  0.00B /  0.00B            [A
-
-Fetching 9 files:   0%|          | 0/9 [00:00<?, ?it/s][A[AFetching 9 files: 100%|##########| 9/9 [00:00<00:00, 3074.75it/s]
-Download complete:           |  0.00B            
-Reconstruction complete: |          |  0.00B /  0.00B                         [ADownload complete:           |  0.00B            
-Reconstruction complete: |          |  0.00B /  0.00B            
-✓ Model loaded in 3.38s (isolated)
+✓ Model loaded in 2.07s (isolated)
 
 Prompt:
 Question: What is the powerhouse of the cell?
@@ -19,39 +12,41 @@ Choices:
 Answer:
 
 Generating with logprob and margin tracking (cache disabled)...
-Completion: B
-Explanation: The powerhouse of the cell is the mitochondria. Mitochondria are the energy-producing structures 
-in cells, where the process of cellular respiration
+Completion: The powerhouse of the cell is the mitochondria. Therefore, the correct answer is:
 
-                  Timing Breakdown (Rules Enforced)                  
-┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-┃ Metric                       ┃ Value                              ┃
-┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
-│ Model Load Time              │ 3.378 s (isolated)                 │
-│ Time To First Token (TTFT)   │ 94.7 ms                            │
-│ Decode Latency               │ 491.6 ms                           │
-│ Total Latency                │ 586.3 ms                           │
-│ Time Per Output Token (TPOT) │ 15.86 ms/token                     │
-│ Energy (Joules)              │ 7.3291 J (estimated, 12.5W active) │
-│ Cache Disabled               │ True                               │
-│ Thermal State                │ nominal                            │
-└──────────────────────────────┴────────────────────────────────────┘
+(B) Mitochondria
+
+                  Timing Breakdown (Rules Enforced)                   
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Metric                       ┃ Value                               ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ Model Load Time              │ 1.010 s (isolated)                  │
+│ Time To First Token (TTFT)   │ 392.4 ms                            │
+│ Decode Latency               │ 458.0 ms                            │
+│ Total Latency                │ 850.5 ms                            │
+│ Time Per Output Token (TPOT) │ 21.81 ms/token                      │
+│ Energy (Joules)              │ 10.6311 J (estimated, 12.5W active) │
+│ Cache Disabled               │ True                                │
+│ Thermal State                │ nominal                             │
+└──────────────────────────────┴─────────────────────────────────────┘
        Token Log-probabilities & Top-2 Margins        
 ┏━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━┓
 ┃ Token ID ┃ Token Text    ┃ Log-prob ┃ Top-2 Margin ┃
 ┡━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━┩
-│ 425      │ ' B'          │ -0.8125  │ 0.0938       │
-│ 198      │ '\n'          │ -0.8125  │ 0.4844       │
-│ 69769    │ 'Explanation' │ -0.7188  │ 1.3906       │
-│ 25       │ ':'           │ -0.4844  │ 1.0781       │
-│ 576      │ ' The'        │ -0.6719  │ 0.1875       │
-│ 74114    │ ' powerhouse' │ -0.2812  │ 1.7812       │
-│ 315      │ ' of'         │ 0.0000   │ 7.2656       │
-│ 279      │ ' the'        │ -0.0156  │ 5.0156       │
-│ 2779     │ ' cell'       │ 0.0000   │ 7.2188       │
-│ 374      │ ' is'         │ -0.2031  │ 1.5312       │
+│ 785      │ 'The'         │ -0.1032  │ 3.0000       │
+│ 74114    │ ' powerhouse' │ -0.0841  │ 2.5156       │
+│ 315      │ ' of'         │ -0.0001  │ 11.3594      │
+│ 279      │ ' the'        │ -0.0042  │ 5.5000       │
+│ 2779     │ ' cell'       │ -0.0001  │ 10.7031      │
+│ 374      │ ' is'         │ -0.0837  │ 2.5156       │
+│ 279      │ ' the'        │ -0.1718  │ 2.0156       │
+│ 53942    │ ' mitochond'  │ -0.4304  │ 1.1562       │
+│ 4204     │ 'ria'         │ -0.0123  │ 4.4062       │
+│ 13       │ '.'           │ -0.5493  │ 1.0312       │
 └──────────┴───────────────┴──────────┴──────────────┘
 
 ✓ Spike S1 Passed: MLX-LM provides logprobs and margins cleanly.
-Checkpoint saved: /Users/abhishekdarji/MyDrive/CAMIR/checkpoints/phase_1/outputs/spike1_summary.txt
+Checkpoint saved: 
+/Users/abhishekdarji/MyDrive/Cost-Aware-Multi-Model-Inference-Router/checkpoints/phase_1/outputs/spike1_summary.t
+xt
 

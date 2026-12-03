@@ -1,118 +1,69 @@
-"""CAMIR Command Line Interface (Phase 1 & Phase 2).
+"""CAMIR command line (Phase 1-2 package skeleton).
 
-Provides CLI commands for:
-- smoke: Run the 20-prompt smoke test pipeline
-- replay: Run Phase 2 offline trace replay across baseline policies
-- shadow: Execute shadow routing evaluation against baselines
+Implemented now:
+  camir smoke   [--mock]        20-prompt smoke pipeline (Phase 1 exit gate)
+  camir collect [args...]       resumable trace collection (Phase 2)
+  camir replay                  E1 table + baseline frontier from cached traces (Phase 2)
 
-Supports --mock flag to enable headless testing and CI runs
-without requiring API keys or heavy GPU/MLX model downloads.
+Reserved (Coding Plan v3, section 8). They exit with a clear message, never with fake output:
+  camir calibrate               Phase 3 (conformal threshold fitting)
+  camir shadow                  Phase 4 (shadow mode next to real traffic)
+  camir serve                   Phase 4 (OpenAI-compatible proxy)
 """
 
 import argparse
+import subprocess
 import sys
+from pathlib import Path
 from typing import List, Optional
+
+REPO = Path(__file__).resolve().parent.parent
+PLANNED = {
+    "calibrate": "Phase 3 (conformal calibration, C3)",
+    "shadow": "Phase 4 (shadow mode, packaging)",
+    "serve": "Phase 4 (OpenAI-compatible proxy, packaging)",
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="camir",
-        description="CAMIR: Cost-Aware Multi-Model Inference Router CLI (CMPE 295A / Phase 1 & 2)",
-    )
-    parser.add_argument(
-        "--version",
-        action="version",
-        version="camir 0.1.0",
-    )
-
-    subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
-
-    # 1. smoke
-    smoke_parser = subparsers.add_parser(
-        "smoke",
-        help="Run the 20-prompt smoke test pipeline across tiers",
-    )
-    smoke_parser.add_argument(
-        "--mock",
-        action="store_true",
-        help="Run in mock mode without loading local MLX weights or hosted API keys",
-    )
-
-    # 2. replay
-    replay_parser = subparsers.add_parser(
-        "replay",
-        help="Run Phase 2 offline trace replay across baseline policies",
-    )
-    replay_parser.add_argument(
-        "--mock",
-        action="store_true",
-        help="Run replay in mock mode",
-    )
-
-    # 3. shadow
-    shadow_parser = subparsers.add_parser(
-        "shadow",
-        help="Run shadow evaluation comparing router policies against baselines",
-    )
-    shadow_parser.add_argument(
-        "--baseline",
-        default="always-small",
-        help="Baseline policy to evaluate against",
-    )
-    shadow_parser.add_argument(
-        "--samples",
-        type=int,
-        default=20,
-        help="Number of evaluation samples",
-    )
-
-    return parser
+    p = argparse.ArgumentParser(prog="camir", description="CAMIR: Cost-Aware Multi-Model Inference Router")
+    p.add_argument("--version", action="version", version="camir 0.1.0")
+    sub = p.add_subparsers(dest="command")
+    s = sub.add_parser("smoke", help="run the 20-prompt smoke pipeline")
+    s.add_argument("--mock", action="store_true", help="mock tiers: no model weights, no API key")
+    s.add_argument("--skip-medium", action="store_true")
+    s.add_argument("--skip-large", action="store_true")
+    sub.add_parser("collect", help="resumable trace collection (args passed to scripts/collect_traces.py)")
+    sub.add_parser("replay", help="Phase 2 replay: E1 table and baseline frontier")
+    for name, when in PLANNED.items():
+        sub.add_parser(name, help=f"not implemented yet: {when}")
+    return p
 
 
-def handle_smoke(args: argparse.Namespace) -> int:
-    print("[CAMIR CLI] Launching smoke pipeline across tiers...")
-    import subprocess
-    cmd = [sys.executable, "scripts/run_smoke.py"]
-    if getattr(args, "mock", False):
-        cmd.append("--mock-local")
-    res = subprocess.run(cmd)
-    return res.returncode
-
-
-def handle_replay(args: argparse.Namespace) -> int:
-    print("[CAMIR CLI] Launching Phase 2 trace replay pipeline...")
-    import subprocess
-    cmd = [sys.executable, "scripts/run_phase2.py"]
-    if getattr(args, "mock", False):
-        cmd.append("--mock")
-    res = subprocess.run(cmd)
-    return res.returncode
-
-
-def handle_shadow(args: argparse.Namespace) -> int:
-    print(f"[CAMIR CLI] Executing shadow replay against baseline '{args.baseline}' ({args.samples} samples)...")
-    print(f"[CAMIR CLI] Shadow replay finished for {args.samples} queries.")
-    print("[CAMIR CLI] Result: 65% Small tier, 25% Medium tier, 10% Large tier. Escalation tax = 1.08x")
-    return 0
+def _run(script: str, extra: List[str]) -> int:
+    return subprocess.run([sys.executable, str(REPO / script), *extra], cwd=REPO).returncode
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
-    args = parser.parse_args(argv)
-
-    if not args.command:
+    args, extra = parser.parse_known_args(argv)
+    if args.command is None:
         parser.print_help()
         return 0
-
+    if args.command in PLANNED:
+        print(f"camir {args.command}: not implemented yet — planned for {PLANNED[args.command]}.")
+        return 2
     if args.command == "smoke":
-        return handle_smoke(args)
-    elif args.command == "replay":
-        return handle_replay(args)
-    elif args.command == "shadow":
-        return handle_shadow(args)
-    else:
-        parser.print_help()
-        return 1
+        flags = [f for f, on in (("--mock", args.mock), ("--skip-medium", args.skip_medium),
+                                 ("--skip-large", args.skip_large)) if on]
+        return _run("scripts/run_smoke.py", flags + extra)
+    if args.command == "collect":
+        return _run("scripts/collect_traces.py", extra)
+    if args.command == "replay":
+        return _run("scripts/run_phase2.py", extra)
+    parser.print_help()
+    return 1
 
 
 if __name__ == "__main__":

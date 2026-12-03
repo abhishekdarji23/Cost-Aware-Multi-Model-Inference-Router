@@ -1,21 +1,25 @@
-"""Apple Silicon inference backend using MLX-LM.
+"""MLX-LM backend for Apple Silicon.
 
-Provides step-by-step token generation, exact logprobs, top-2 margins,
-high-resolution timings (TTFT, prefill, decode), and energy accounting.
+Two operations:
+- generate():      greedy step-by-step decoding with per-token log-prob and top-1/top-2 margin,
+                   TTFT measured at the first sampled token, load time kept separate.
+- score_prefill(): teacher-forced scoring of a supplied answer in one forward pass (no decoding).
+                   This is the verifier primitive needed for P5 (Phase 3).
+
+The chat template of the instruct model is always applied, with the system prompt given.
 """
 
 import time
-from typing import List, Optional
+from typing import List, Optional, Tuple
+
 from camir.accounting.energy import EnergyTracker
 from camir.accounting.timing import compute_timing_breakdown
 from camir.backends.base import BaseBackend
 from camir.traces.schema import TierResult, TokenLogprob
-from camir.utils.hardware import get_hardware_profile, get_thermal_state
+from camir.utils.hardware import get_thermal_state
 
 
 class MLXBackend(BaseBackend):
-    """Inference engine powered by MLX and mlx-lm on Apple Silicon."""
-
     def __init__(self, model_id: Optional[str] = None):
         self._model_id = model_id
         self._model = None
@@ -27,39 +31,75 @@ class MLXBackend(BaseBackend):
     def name(self) -> str:
         return "mlx"
 
+    @property
+    def load_time_s(self) -> float:
+        return self._load_time_s
+
     def is_available(self) -> bool:
         try:
-            import mlx.core as mx
-            import mlx_lm
+            import mlx.core  # noqa: F401
+            import mlx_lm  # noqa: F401
+
             return True
         except ImportError:
             return False
 
-    def load_model(self, model_id: str) -> None:
-        """Lazy load model and tokenizer on Apple Silicon unified memory."""
-        if self._model is not None and self._tokenizer is not None and self._model_id == model_id:
+    def load_model(self, model_id: Optional[str] = None) -> None:
+        model_id = model_id or self._model_id
+        if not model_id:
+            raise ValueError("MLXBackend needs a model_id")
+        if self._model is not None and self._model_id == model_id:
             return
+        import mlx_lm
 
         self._model_id = model_id
         t0 = time.perf_counter()
-        import mlx_lm
         self._model, self._tokenizer = mlx_lm.load(model_id)
         self._load_time_s = time.perf_counter() - t0
+        self._is_warmed_up = False
 
     def warmup(self) -> None:
-        """Perform a single throwaway prompt to compile Metal shaders."""
-        if self._is_warmed_up or self._model is None or self._tokenizer is None:
+        """One throwaway generation so Metal kernels are compiled before anything is timed."""
+        if self._is_warmed_up:
             return
-        import mlx_lm
-        _ = mlx_lm.generate(
-            self._model,
-            self._tokenizer,
-            prompt="Hello",
-            max_tokens=2,
-            verbose=False,
-        )
+        self.load_model()
+        list(self._iter_tokens(self._encode_chat("Say hi.", None), max_tokens=4))
         self._is_warmed_up = True
 
+    # ------------------------------------------------------------------ helpers
+    def _chat_text(self, prompt: str, system_prompt: Optional[str]) -> str:
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        return self._tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+
+    def _encode_chat(self, prompt: str, system_prompt: Optional[str]) -> List[int]:
+        return list(self._tokenizer.encode(self._chat_text(prompt, system_prompt)))
+
+    def _eos_ids(self) -> set:
+        ids = set(getattr(self._tokenizer, "eos_token_ids", None) or [])
+        if getattr(self._tokenizer, "eos_token_id", None) is not None:
+            ids.add(self._tokenizer.eos_token_id)
+        return ids
+
+    def _iter_tokens(self, prompt_ids: List[int], max_tokens: int):
+        import mlx.core as mx
+        from mlx_lm.generate import generate_step
+        from mlx_lm.sample_utils import make_sampler
+
+        sampler = make_sampler(temp=0.0)  # greedy: deterministic runs
+        # Cast logits to float32 so log-probs are not quantised to bf16 steps (2^-5 nats).
+        to_fp32 = lambda tokens, logits: logits.astype(mx.float32)  # noqa: E731
+        yield from generate_step(
+            prompt=mx.array(prompt_ids),
+            model=self._model,
+            max_tokens=max_tokens,
+            sampler=sampler,
+            logits_processors=[to_fp32],
+        )
+
+    # ------------------------------------------------------------------ generation
     def generate(
         self,
         prompt: str,
@@ -68,159 +108,92 @@ class MLXBackend(BaseBackend):
         seed: int = 42,
         system_prompt: Optional[str] = None,
     ) -> TierResult:
-        if not self.is_available():
-            raise RuntimeError("MLXBackend is not available on this platform or mlx is not installed.")
-
-        if self._model is None:
-            if not self._model_id:
-                raise ValueError("No model_id loaded in MLXBackend. Call load_model() first.")
-            self.load_model(self._model_id)
-
-        if not self._is_warmed_up:
-            self.warmup()
-
         import mlx.core as mx
 
+        if temperature != 0.0:
+            raise ValueError("CAMIR traces use greedy decoding (temperature=0.0) only")
+        self.load_model()
+        self.warmup()
         mx.random.seed(seed)
 
-        if system_prompt and hasattr(self._tokenizer, "apply_chat_template"):
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt},
-            ]
-            try:
-                formatted_prompt = self._tokenizer.apply_chat_template(
-                    messages, tokenize=False, add_generation_prompt=True
-                )
-            except Exception:
-                formatted_prompt = f"{system_prompt}\n\nUser: {prompt}\nAssistant:"
-        else:
-            formatted_prompt = prompt
-
-        try:
-            from mlx_lm.generate import generate_step
-        except ImportError:
-            from mlx_lm.utils import generate_step
-
-        try:
-            from mlx_lm.sample_utils import make_sampler
-            sampler = make_sampler(temp=temperature)
-        except Exception:
-            sampler = None
-
-        prompt_tokens = self._tokenizer.encode(formatted_prompt)
-        prompt_len = len(prompt_tokens)
-        prompt_tokens_mx = mx.array(prompt_tokens)
-
-        eos_ids = set()
-        if hasattr(self._tokenizer, "eos_token_ids") and self._tokenizer.eos_token_ids:
-            eos_ids.update(self._tokenizer.eos_token_ids)
-        if hasattr(self._tokenizer, "eos_token_id") and self._tokenizer.eos_token_id is not None:
-            eos_ids.add(self._tokenizer.eos_token_id)
-
-        generated_tokens: List[int] = []
-        token_logprobs: List[TokenLogprob] = []
-
-        t_prefill_s = 0.0
-        t_ttft_s = 0.0
-        t_decode_s = 0.0
+        prompt_ids = self._encode_chat(prompt, system_prompt)
+        eos_ids = self._eos_ids()
+        tokens: List[int] = []
+        lps: List[TokenLogprob] = []
         first_token_time: Optional[float] = None
+        finish_reason = "length"
 
-        with EnergyTracker(profile="apple_silicon") as energy_ctx:
+        with EnergyTracker(profile="apple_silicon") as energy:
             t_start = time.perf_counter()
-
-            kwargs = {"max_tokens": max_tokens}
-            if sampler is not None:
-                kwargs["sampler"] = sampler
-
-            generator = generate_step(
-                prompt=prompt_tokens_mx,
-                model=self._model,
-                **kwargs,
-            )
-
-            for token, step_logprobs in generator:
-                step_now = time.perf_counter()
-
-                if first_token_time is None:
-                    first_token_time = step_now
-                    t_ttft_s = first_token_time - t_start
-                    t_prefill_s = t_ttft_s
-
+            for token, step_lp in self._iter_tokens(prompt_ids, max_tokens):
                 tok_id = int(token.item() if hasattr(token, "item") else token)
-
+                if first_token_time is None:
+                    first_token_time = time.perf_counter()
                 if tok_id in eos_ids:
+                    finish_reason = "stop"
                     break
-
-                generated_tokens.append(tok_id)
-
-                logprob_val = 0.0
-                margin_val: Optional[float] = None
-
-                if step_logprobs is not None:
-                    try:
-                        mx.eval(step_logprobs)
-                        lp_scalar = step_logprobs[tok_id]
-                        logprob_val = float(lp_scalar.item() if hasattr(lp_scalar, "item") else lp_scalar)
-
-                        top_indices = mx.argpartition(-step_logprobs, kth=2)[:2]
-                        mx.eval(top_indices)
-                        top1_idx = int(top_indices[0].item() if hasattr(top_indices[0], "item") else top_indices[0])
-                        top2_idx = int(top_indices[1].item() if hasattr(top_indices[1], "item") else top_indices[1])
-
-                        l1_scalar = step_logprobs[top1_idx]
-                        l2_scalar = step_logprobs[top2_idx]
-                        l1 = float(l1_scalar.item() if hasattr(l1_scalar, "item") else l1_scalar)
-                        l2 = float(l2_scalar.item() if hasattr(l2_scalar, "item") else l2_scalar)
-                        if l2 > l1:
-                            l1, l2 = l2, l1
-                        margin_val = round(l1 - l2, 4)
-                    except Exception:
-                        pass
-
-                token_str = self._tokenizer.decode([tok_id])
-                token_logprobs.append(
+                top2 = mx.topk(step_lp, 2)
+                chosen = step_lp[tok_id]
+                mx.eval(top2, chosen)
+                t1, t2 = sorted((float(top2[0].item()), float(top2[1].item())), reverse=True)
+                tokens.append(tok_id)
+                lps.append(
                     TokenLogprob(
                         token_id=tok_id,
-                        token_str=token_str,
-                        logprob=round(logprob_val, 4),
-                        top2_margin=margin_val,
+                        token_str=self._tokenizer.decode([tok_id]),
+                        logprob=round(float(chosen.item()), 5),
+                        top2_margin=round(t1 - t2, 5),
                     )
                 )
-
-                if len(generated_tokens) >= max_tokens:
-                    break
-
             t_end = time.perf_counter()
 
-        if first_token_time is not None:
-            t_decode_s = t_end - first_token_time
-        else:
-            t_decode_s = 0.0
-
-        full_output_text = self._tokenizer.decode(generated_tokens)
-        output_token_count = len(generated_tokens)
-
+        if first_token_time is None:
+            first_token_time = t_end
         timing = compute_timing_breakdown(
             t_load_s=self._load_time_s,
-            t_prefill_s=t_prefill_s,
-            t_ttft_s=t_ttft_s,
-            t_decode_s=t_decode_s,
-            output_tokens=output_token_count,
-            cache_disabled=True,
+            t_prefill_s=first_token_time - t_start,
+            t_ttft_s=first_token_time - t_start,
+            t_decode_s=t_end - first_token_time,
+            output_tokens=len(tokens),
+            cache_disabled=True,  # no prompt cache is passed to generate_step
             thermal_state=get_thermal_state(),
         )
-
         return TierResult(
-            text=full_output_text.strip(),
-            token_ids=generated_tokens,
-            logprobs=token_logprobs,
-            prompt_tokens=prompt_len,
-            output_tokens=output_token_count,
+            text=self._tokenizer.decode(tokens).strip(),
+            token_ids=tokens,
+            logprobs=lps,
+            prompt_tokens=len(prompt_ids),
+            output_tokens=len(tokens),
             timing=timing,
-            model_id=self._model_id or "mlx-local",
-            finish_reason="stop" if len(generated_tokens) < max_tokens else "length",
-            energy_j=energy_ctx.energy_j,
-            energy_method=energy_ctx.energy_method,
+            model_id=self._model_id,
+            finish_reason=finish_reason,
+            energy_j=energy.energy_j,
+            energy_method=energy.energy_method,
             hardware_profile="apple_silicon",
         )
+
+    # ------------------------------------------------------------------ verification
+    def score_prefill(
+        self, prompt: str, answer: str, system_prompt: Optional[str] = None
+    ) -> Tuple[List[float], float, Optional[float], str]:
+        """Log-prob of each answer token given the prompt, from one forward pass.
+
+        Returns (token_logprobs, seconds, joules, energy_method).
+        """
+        import mlx.core as mx
+
+        self.load_model()
+        self.warmup()
+        prompt_ids = self._encode_chat(prompt, system_prompt)
+        answer_ids = list(self._tokenizer.encode(answer)) or [0]
+        ids = prompt_ids + answer_ids
+        n_p = len(prompt_ids)
+
+        with EnergyTracker(profile="apple_silicon") as energy:
+            t0 = time.perf_counter()
+            logits = self._model(mx.array([ids]))[0, n_p - 1 : len(ids) - 1, :].astype(mx.float32)
+            logp = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+            picked = mx.take_along_axis(logp, mx.array(answer_ids)[:, None], axis=-1)[:, 0]
+            mx.eval(picked)
+            elapsed = time.perf_counter() - t0
+        return [float(x) for x in picked.tolist()], elapsed, energy.energy_j, energy.energy_method

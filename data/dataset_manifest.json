@@ -1,15 +1,14 @@
 {
   "seed": 42,
-  "total_prompts": 2905,
+  "total_prompts": 2705,
   "splits": {
-    "smoke": 18,
-    "train": 1154,
-    "calibration": 577,
-    "test": 1156
+    "smoke": 20,
+    "train": 1077,
+    "calibration": 536,
+    "test": 1072
   },
   "datasets_total": {
     "mmlu": 400,
-    "bfcl": 200,
     "arc_easy": 400,
     "gsm8k": 400,
     "humaneval": 164,
@@ -22,55 +21,62 @@
     "ifeval": {
       "train": 209,
       "calibration": 105,
-      "test": 225
+      "test": 225,
+      "smoke": 2
     },
     "arc_easy": {
       "train": 179,
       "calibration": 55,
-      "test": 164
+      "test": 163,
+      "smoke": 3
     },
     "bigcodebench": {
       "train": 64,
       "calibration": 40,
-      "test": 44
-    },
-    "bfcl": {
-      "train": 77,
-      "calibration": 41,
-      "test": 80
+      "test": 44,
+      "smoke": 2
     },
     "humaneval": {
       "train": 69,
       "calibration": 32,
-      "test": 61
+      "test": 60,
+      "smoke": 3
     },
     "mmlu": {
       "train": 156,
       "calibration": 74,
-      "test": 168
+      "test": 167,
+      "smoke": 3
     },
     "mmlu_pro": {
       "train": 147,
       "calibration": 86,
-      "test": 165
+      "test": 165,
+      "smoke": 2
     },
     "wildchat": {
       "train": 115,
       "calibration": 49,
-      "test": 84
+      "test": 84,
+      "smoke": 2
     },
     "gsm8k": {
       "train": 138,
       "calibration": 95,
-      "test": 165
+      "test": 164,
+      "smoke": 3
     }
   },
   "scorer_types": [
-    "multiple_choice",
-    "math",
     "code",
-    "tool_use",
-    "pairwise_judge",
-    "ifeval"
+    "ifeval",
+    "math",
+    "multiple_choice",
+    "pairwise_judge"
+  ],
+  "notes": [
+    "BFCL tool-use rows removed (C4 is Phase 4 scope).",
+    "Smoke set = 2 per source + 1 extra ARC/MMLU/GSM8K/HumanEval prompt moved from test (20 total).",
+    "MATH-500 (levels 4-5) not yet in corpus: original loader pointed at a removed HF dataset; fixed to HuggingFaceH4/MATH-500 for the next `make data`."
   ]
 }

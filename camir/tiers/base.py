@@ -7,10 +7,14 @@ from camir.traces.schema import TierResult
 
 class BaseTier(ABC):
     """Abstract interface defining the tier contract.
-    
+
     Both local MLX models and hosted remote APIs implement this interface,
     returning an identical, validated TierResult.
     """
+
+    quantization: str = "unknown"
+    backend_name: str = "unknown"
+    hardware_profile: Optional[str] = None  # None -> detected from the host
 
     @property
     @abstractmethod

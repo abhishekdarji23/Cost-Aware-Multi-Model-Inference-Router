@@ -1,6 +1,6 @@
 """Script to download, format, and stratify ALL benchmark datasets for CAMIR.
 
-Datasets (per CAMIR_Project_Proposal_v3 — 11 sources):
+Datasets (Phase 1-2 scope of CAMIR_Project_Proposal_v3):
 1.  ARC-Easy (400 sampled)             — multiple-choice science, option match
 2.  MMLU (400)                         — broad knowledge 57 subjects, option match
 3.  GSM8K (400)                        — math word problems, final number
@@ -10,11 +10,12 @@ Datasets (per CAMIR_Project_Proposal_v3 — 11 sources):
 7.  BigCodeBench subset (150)          — harder code with library calls, unit tests
 8.  WildChat slice (200–300)           — real messy chat prompts, pairwise judge
 9.  IFEval (~541)                      — following constraints in instructions, scripted
-10. Tool-use set (via BFCL-v3)         — multi-step function-call agent tasks, task success
-11. Perturbed twins (generated later   — noise robustness, in prepare_phase2_data.py)
+10. Perturbed twins (generated later  — noise robustness, in scripts/prepare_phase2_data.py)
+
+The multi-step tool-use set (C4) is a Phase 4 item and is not built here.
 
 Splits:
-- smoke_20.jsonl: 20 prompts (2 per core dataset) for Phase 1 validation
+- smoke_20.jsonl: up to 20 prompts (2 per dataset) for Phase 1 validation
 - train.jsonl  : 40% of corpus
 - calibration.jsonl: 20%
 - test.jsonl   : 40%
@@ -138,12 +139,12 @@ def format_humaneval_prompt(item: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 5. MATH-500 Levels 4–5  (HuggingFace: lighteval/MATH)
+# 5. MATH-500 Levels 4–5  (HuggingFace: HuggingFaceH4/MATH-500)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def format_math500_prompt(item: Dict[str, Any], idx: int) -> Dict[str, Any]:
     level = str(item.get("level", ""))
-    subject = item.get("type", "math")
+    subject = item.get("subject", item.get("type", "math"))
     return {
         "prompt_id": f"math500_{idx:04d}",
         "dataset": "math_500",
@@ -152,9 +153,9 @@ def format_math500_prompt(item: Dict[str, Any], idx: int) -> Dict[str, Any]:
             f"Problem: {item['problem']}\n"
             "Solve the problem and put your final answer in a \\boxed{{...}} environment.\nAnswer:"
         ),
-        "reference_answer": item["solution"],
+        "reference_answer": f"\\boxed{{{item['answer']}}}",
         "scorer": "math_latex",
-        "metadata": {"level": level, "subject": subject},
+        "metadata": {"level": level, "subject": subject, "solution": item["solution"]},
     }
 
 
@@ -256,46 +257,6 @@ def format_ifeval_prompt(item: Dict[str, Any], idx: int) -> Dict[str, Any]:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 10. Tool-use (BFCL-v3 — Berkeley Function-Calling Leaderboard v3)
-#     HuggingFace: gorilla-llm/Berkeley-Function-Calling-Leaderboard
-# ─────────────────────────────────────────────────────────────────────────────
-
-def format_bfcl_prompt(item: Dict[str, Any], idx: int) -> Dict[str, Any]:
-    question = item.get("question", [])
-    # question is a list of message dicts; extract user content
-    user_msg = ""
-    if isinstance(question, list):
-        for msg in question:
-            if isinstance(msg, dict) and msg.get("role") == "user":
-                user_msg = msg.get("content", "")
-                break
-    elif isinstance(question, str):
-        user_msg = question
-
-    func_list = item.get("function", [])
-    func_descriptions = ""
-    if func_list:
-        try:
-            func_descriptions = "\n\nAvailable functions:\n" + json.dumps(func_list, indent=2)
-        except Exception:
-            pass
-
-    return {
-        "prompt_id": f"bfcl_{idx:05d}",
-        "dataset": "bfcl",
-        "subset": "tool_use",
-        "prompt": user_msg.strip() + func_descriptions,
-        "reference_answer": json.dumps(item.get("ground_truth", "")),
-        "scorer": "tool_use",
-        "metadata": {
-            "id": item.get("id", idx),
-            "function": func_list,
-            "ground_truth": item.get("ground_truth", ""),
-        },
-    }
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 # Main pipeline
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -306,13 +267,13 @@ def prepare_datasets():
     from datasets import load_dataset  # imported lazily to allow dry-runs
 
     print("\n" + "─" * 70)
-    print("  CAMIR Full Dataset Pipeline — 11 Sources (CAMIR_Project_Proposal_v3)")
+    print("  CAMIR Dataset Pipeline (Phase 1-2 sources)")
     print("─" * 70)
 
     all_items: List[Dict[str, Any]] = []
 
     # ── 1. ARC-Easy ──────────────────────────────────────────────────────────
-    print("\n[1/10] ARC-Easy …")
+    print("\n[1/9] ARC-Easy …")
     arc_ds = load_dataset("allenai/ai2_arc", "ARC-Easy", split="test")
     arc_indices = random.sample(range(len(arc_ds)), min(400, len(arc_ds)))
     arc_items = [format_arc_prompt(arc_ds[i]) for i in arc_indices]
@@ -320,7 +281,7 @@ def prepare_datasets():
     print(f"       → {len(arc_items)} prompts")
 
     # ── 2. MMLU ──────────────────────────────────────────────────────────────
-    print("[2/10] MMLU …")
+    print("[2/9] MMLU …")
     mmlu_ds = load_dataset("cais/mmlu", "all", split="test")
     mmlu_by_subj: Dict[str, List[int]] = {}
     for i, item in enumerate(mmlu_ds):
@@ -338,7 +299,7 @@ def prepare_datasets():
     print(f"       → {len(mmlu_items)} prompts across {len(subjects)} subjects")
 
     # ── 3. GSM8K ─────────────────────────────────────────────────────────────
-    print("[3/10] GSM8K …")
+    print("[3/9] GSM8K …")
     gsm_ds = load_dataset("openai/gsm8k", "main", split="test")
     gsm_indices = random.sample(range(len(gsm_ds)), min(400, len(gsm_ds)))
     gsm_items = [format_gsm8k_prompt(gsm_ds[i], idx=i) for i in gsm_indices]
@@ -346,36 +307,26 @@ def prepare_datasets():
     print(f"       → {len(gsm_items)} prompts")
 
     # ── 4. HumanEval ─────────────────────────────────────────────────────────
-    print("[4/10] HumanEval …")
+    print("[4/9] HumanEval …")
     he_ds = load_dataset("openai/openai_humaneval", split="test")
     he_items = [format_humaneval_prompt(item) for item in he_ds]
     all_items.extend(he_items)
     print(f"       → {len(he_items)} prompts")
 
     # ── 5. MATH-500 Levels 4–5 ───────────────────────────────────────────────
-    print("[5/10] MATH-500 (Levels 4–5) …")
+    print("[5/9] MATH-500 (Levels 4–5) …")
     try:
-        math_ds = load_dataset("lighteval/MATH", "all", split="test", trust_remote_code=True)
-        hard_math = [item for item in math_ds if str(item.get("level", "")).replace("Level ", "").strip() in ("4", "5")]
-        if len(hard_math) > 500:
-            hard_math = random.sample(hard_math, 500)
+        math_ds = load_dataset("HuggingFaceH4/MATH-500", split="test")
+        hard_math = [item for item in math_ds if int(item.get("level", 0)) in (4, 5)]
         math_items = [format_math500_prompt(item, idx) for idx, item in enumerate(hard_math)]
     except Exception as e:
-        print(f"       [WARN] lighteval/MATH failed ({e}); trying hendrycks/competition_math …")
-        try:
-            math_ds = load_dataset("hendrycks/competition_math", split="test", trust_remote_code=True)
-            hard_math = [item for item in math_ds if str(item.get("level", "")).replace("Level ", "").strip() in ("4", "5")]
-            if len(hard_math) > 500:
-                hard_math = random.sample(hard_math, 500)
-            math_items = [format_math500_prompt(item, idx) for idx, item in enumerate(hard_math)]
-        except Exception as e2:
-            print(f"       [WARN] MATH fallback also failed ({e2}); skipping MATH-500.")
-            math_items = []
+        print(f"       [WARN] MATH-500 failed ({e}); skipping.")
+        math_items = []
     all_items.extend(math_items)
     print(f"       → {len(math_items)} hard math prompts (Levels 4–5)")
 
     # ── 6. MMLU-Pro ──────────────────────────────────────────────────────────
-    print("[6/10] MMLU-Pro …")
+    print("[6/9] MMLU-Pro …")
     try:
         mmlup_ds = load_dataset("TIGER-Lab/MMLU-Pro", split="test", trust_remote_code=True)
         mmlup_indices = random.sample(range(len(mmlup_ds)), min(400, len(mmlup_ds)))
@@ -387,7 +338,7 @@ def prepare_datasets():
     print(f"       → {len(mmlup_items)} prompts")
 
     # ── 7. BigCodeBench ───────────────────────────────────────────────────────
-    print("[7/10] BigCodeBench …")
+    print("[7/9] BigCodeBench …")
     try:
         bcb_ds = load_dataset("bigcode/bigcodebench", split="v0.1.2", trust_remote_code=True)
         bcb_list = list(bcb_ds)
@@ -401,7 +352,7 @@ def prepare_datasets():
     print(f"       → {len(bcb_items)} prompts")
 
     # ── 8. WildChat slice ─────────────────────────────────────────────────────
-    print("[8/10] WildChat …")
+    print("[8/9] WildChat …")
     try:
         wc_ds = load_dataset("allenai/WildChat-1M", split="train", streaming=True)
         wc_items = []
@@ -427,101 +378,21 @@ def prepare_datasets():
     print(f"       → {len(wc_items)} chat prompts")
 
     # ── 9. IFEval (real Google IFEval dataset) ───────────────────────────────
-    print("[9/10] IFEval …")
+    print("[9/9] IFEval …")
     try:
         ifeval_ds = load_dataset("google/IFEval", split="train", trust_remote_code=True)
         ifeval_items = [format_ifeval_prompt(item, idx) for idx, item in enumerate(ifeval_ds)]
     except Exception as e:
-        print(f"       [WARN] google/IFEval failed ({e}); generating synthetic fallback …")
-        # Synthetic fallback: 500 IFEval-style prompts (10 templates × 50 variants)
-        templates = [
-            ("min_words", 50, "Write an informative essay about {topic} that is at least 50 words long."),
-            ("max_words", 20, "Summarize the concept of {topic} in at most 20 words."),
-            ("contains_keyword", "{keyword}", "Explain {topic}. Your response must include the keyword '{keyword}'."),
-            ("json_format", "{}", "Provide a JSON object with keys 'name', 'category', and 'description' for {topic}."),
-            ("all_lowercase", "true", "Write a sentence about {topic} using exclusively lowercase letters."),
-            ("bullet_list", "3", "List 3 key facts about {topic} as a bullet list starting with '- '."),
-            ("starts_with", "The", "Describe {topic}. Your response must start with the word 'The'."),
-            ("no_comma", "true", "Explain {topic} in one sentence without using any commas."),
-            ("ends_with", ".", "Write a sentence about {topic} that ends with a period."),
-            ("word_count_between", "10,30", "Describe {topic} in between 10 and 30 words."),
-        ]
-        topics = ["photosynthesis", "machine learning", "the solar system", "quantum computing",
-                  "climate change", "neural networks", "the water cycle", "gravity",
-                  "cryptocurrency", "plate tectonics", "RNA sequencing", "Fourier transforms",
-                  "supply chain logistics", "reinforcement learning", "black holes",
-                  "CRISPR gene editing", "the internet protocol", "fluid dynamics",
-                  "computational complexity", "epigenetics", "the Krebs cycle", "convex optimization",
-                  "parallel programming", "Bayesian inference", "natural language processing",
-                  "protein folding", "nuclear fusion", "prime numbers", "graph theory",
-                  "immunology", "compiler design", "operating systems", "database indexing",
-                  "elliptic curves", "transformer architecture", "evolutionary algorithms",
-                  "electromagnetism", "thermodynamics", "formal logic", "set theory",
-                  "information entropy", "distributed systems", "memory management", "cache coherence",
-                  "signal processing", "linear algebra", "differential equations", "topology", "number theory"]
-        keywords = ["algorithm", "model", "system", "data", "process", "network",
-                    "function", "structure", "pattern", "analysis", "framework", "pipeline"]
+        # No synthetic fallback: a fabricated benchmark would silently change every result.
+        print(f"       [WARN] google/IFEval failed ({e}); skipping IFEval.")
         ifeval_items = []
-        for i in range(500):
-            rule_type, rule_arg, template = templates[i % len(templates)]
-            topic = topics[i % len(topics)]
-            keyword = keywords[i % len(keywords)]
-            prompt_text = template.format(topic=topic, keyword=keyword)
-            ifeval_items.append({
-                "prompt_id": f"ifeval_{i:04d}",
-                "dataset": "ifeval",
-                "subset": "instruction_following",
-                "prompt": prompt_text,
-                "reference_answer": str(rule_arg),
-                "scorer": "ifeval",
-                "metadata": {"rule_type": rule_type, "rule_arg": rule_arg,
-                             "instruction_id_list": [rule_type], "kwargs": [{"rule_arg": rule_arg}]},
-            })
     all_items.extend(ifeval_items)
     print(f"       → {len(ifeval_items)} IFEval prompts")
-
-    # ── 10. Tool-use — Berkeley Function-Calling Leaderboard v3 ─────────────
-    print("[10/10] Tool-Use (BFCL-v3) …")
-    try:
-        bfcl_ds = load_dataset("gorilla-llm/Berkeley-Function-Calling-Leaderboard", split="train", trust_remote_code=True)
-        bfcl_list = list(bfcl_ds)
-        if len(bfcl_list) > 300:
-            bfcl_list = random.sample(bfcl_list, 300)
-        bfcl_items = [fmt for i, item in enumerate(bfcl_list) if (fmt := format_bfcl_prompt(item, i)) is not None]
-    except Exception as e:
-        print(f"       [WARN] BFCL failed ({e}); generating synthetic tool-use fallback …")
-        # Synthetic tool-use with structured function schemas
-        tool_templates = [
-            ("get_weather", {"location": "New York"}, "What is the weather like in New York?"),
-            ("search_web", {"query": "Python tutorial"}, "Search for a Python tutorial online."),
-            ("get_stock_price", {"symbol": "AAPL"}, "What is the current stock price of Apple?"),
-            ("translate_text", {"text": "Hello", "target_lang": "Spanish"}, "Translate 'Hello' to Spanish."),
-            ("send_email", {"to": "bob@example.com", "subject": "Meeting"}, "Send an email to Bob about the upcoming meeting."),
-            ("calculate", {"expr": "2 + 2"}, "What is 2 + 2?"),
-            ("get_news", {"topic": "AI"}, "Get me today's top news about artificial intelligence."),
-            ("set_reminder", {"time": "3pm", "message": "Call dentist"}, "Set a reminder for 3pm to call the dentist."),
-            ("book_restaurant", {"name": "Luigi's", "date": "Friday"}, "Book a table at Luigi's for Friday."),
-            ("get_directions", {"from": "Times Square", "to": "Central Park"}, "Give me directions from Times Square to Central Park."),
-        ]
-        bfcl_items = []
-        for i in range(200):
-            func_name, func_args, prompt = tool_templates[i % len(tool_templates)]
-            bfcl_items.append({
-                "prompt_id": f"bfcl_{i:05d}",
-                "dataset": "bfcl",
-                "subset": "tool_use",
-                "prompt": prompt,
-                "reference_answer": json.dumps({"name": func_name, "arguments": func_args}),
-                "scorer": "tool_use",
-                "metadata": {"ground_truth": {"name": func_name, "arguments": func_args}},
-            })
-    all_items.extend(bfcl_items)
-    print(f"       → {len(bfcl_items)} tool-use prompts")
 
     # ─────────────────────────────────────────────────────────────────────────
     # Build splits
     # ─────────────────────────────────────────────────────────────────────────
-    print(f"\nTotal corpus: {len(all_items)} prompts across all 10 sources.")
+    print(f"\nTotal corpus: {len(all_items)} prompts across all sources.")
     random.shuffle(all_items)
 
     # Smoke set: up to 2 from each dataset (≤ 20 total)

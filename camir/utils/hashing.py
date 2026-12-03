@@ -18,15 +18,18 @@ from camir.utils.hardware import get_hardware_profile
 
 
 def get_library_versions() -> Dict[str, str]:
-    """Capture runtime package versions for reproducibility."""
-    versions = {
-        "python": platform.python_version(),
-    }
-    for pkg in ["mlx", "mlx_lm", "openai", "duckdb", "pydantic"]:
+    """Versions of the libraries that can change model outputs (decoding, tokenization).
+
+    Utility libraries (openai client, pydantic, duckdb, ...) are deliberately excluded: upgrading
+    them must not invalidate the trace cache.
+    """
+    from importlib.metadata import PackageNotFoundError, version
+
+    versions = {"python": platform.python_version()}
+    for pkg in ("mlx", "mlx-lm", "transformers"):
         try:
-            mod = __import__(pkg)
-            versions[pkg] = str(getattr(mod, "__version__", "unknown"))
-        except ImportError:
+            versions[pkg] = version(pkg)
+        except PackageNotFoundError:
             versions[pkg] = "not_installed"
     return versions
 
@@ -34,7 +37,7 @@ def get_library_versions() -> Dict[str, str]:
 def compute_config_hash(config: Dict[str, Any]) -> str:
     """Compute a canonical SHA256 hash of generation parameters.
     
-    Covers model, quantization, max tokens, temperature, prompt template,
+    Covers model, quantization, backend, max tokens, temperature, prompt template,
     seed, library versions, and hardware_profile.
     """
     raw_versions = config.get("library_versions")
@@ -59,6 +62,7 @@ def compute_config_hash(config: Dict[str, Any]) -> str:
     normalized = {
         "model_id": str(config.get("model_id", "")).strip().lower(),
         "quantization": str(config.get("quantization", "none")).strip().lower(),
+        "backend": str(config.get("backend", "unknown")).strip().lower(),
         "max_tokens": int(config.get("max_tokens", 512)),
         "temperature": float(config.get("temperature", 0.0)),
         "seed": int(config.get("seed", 42)),
@@ -66,6 +70,10 @@ def compute_config_hash(config: Dict[str, Any]) -> str:
         "hardware_profile": hardware_profile,
         "library_versions": lib_versions,
     }
+    # Optional settings are hashed only when set, so existing hashes stay valid.
+    for opt in ("reasoning_effort",):
+        if config.get(opt):
+            normalized[opt] = str(config[opt]).strip().lower()
     encoded = json.dumps(normalized, sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:16]
 

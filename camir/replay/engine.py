@@ -1,207 +1,215 @@
-"""Offline trace replay engine for CAMIR (Phase 2).
+"""Offline replay over cached traces (Phase 2).
 
-Replays routing policies over pre-collected immutable TraceRows, computing:
-- Quality (Task accuracy scored against ground truth)
-- Financial Cost ($ USD)
-- High-resolution Latency: Mean, p50, p95, p99, TTFT, TPOT
-- Package Energy in Joules
-- Escalation Tax: Wasted latency/cost/energy on rejected small attempts
+1. build_outcomes(): join prompts with cached TraceRows and score every (prompt, tier) answer
+   exactly once. Result: one row per (prompt_id, tier) with correctness, $, s, J and signals.
+2. ReplayEngine.evaluate(policy): for each prompt the policy names the tiers it calls; the last
+   one is served. Every call is charged:
+       dollars  = sum of call costs
+       seconds  = sum of call latencies (calls are sequential)
+       joules   = sum of LOCAL call energies (estimated). Hosted calls add 0 local joules: the
+                  provider's energy is unknown, so J/query is "energy spent on this laptop".
+   The three are reported side by side and never combined.
 
-Strict timing and accounting invariant:
-DOLLARS, SECONDS, AND JOULES ARE NEVER ADDED TOGETHER!
+Only prompts with traces for every tier in `tiers` are replayed, so all policies are compared on
+the same prompt set. Accuracy uses scorable prompts only (correct is not None).
 """
 
+import zlib
 from dataclasses import dataclass, field
+from typing import Dict, Iterable, List, Optional, Sequence
+
 import numpy as np
-from typing import Any, Dict, List, Optional
-from rich.console import Console
-from rich.table import Table
+import pandas as pd
 
 from camir.evaluation.scorers import score_prediction
-from camir.replay.baselines import BasePolicy
-from camir.traces.schema import TraceRow
+from camir.replay.baselines import TIER_ORDER, BasePolicy, RandomMixPolicy, fit_logistic, predict_logistic, prompt_features
 from camir.traces.store import TraceStore
 
-console = Console()
+SIGNALS = ("mean_logprob", "min_logprob", "mean_top2_margin", "answer_token_logprob")
+
+
+def build_outcomes(prompts: Iterable[Dict], store: TraceStore) -> pd.DataFrame:
+    by_id = {p["prompt_id"]: p for p in prompts}
+    verif = {}
+    for v in store.get_all_verifications():
+        if v.candidate_tier == "small":
+            verif[v.prompt_id] = v
+    # If a prompt/tier was traced under more than one config (e.g. after a library upgrade),
+    # keep only the newest row so each (prompt, tier) is counted once.
+    latest = {}
+    for t in store.get_all_traces():
+        k = (t.prompt_id, t.tier)
+        if k not in latest or t.created_at > latest[k].created_at:
+            latest[k] = t
+    if len(latest) < store.count_traces():
+        print(f"[replay] note: {store.count_traces() - len(latest)} older duplicate rows ignored")
+    rows = []
+    for t in latest.values():
+        p = by_id.get(t.prompt_id)
+        if p is None:
+            continue
+        correct = score_prediction(
+            p["dataset"], t.output_text, p.get("reference_answer", ""), p.get("metadata", {}), prompt=p["prompt"]
+        )
+        v = verif.get(t.prompt_id) if t.tier == "small" else None
+        rows.append(
+            {
+                "prompt_id": t.prompt_id,
+                "group_id": p.get("group_id", t.prompt_id),
+                "dataset": p["dataset"],
+                "is_perturbed": bool(p.get("is_perturbed", False)),
+                "noise_type": p.get("noise_type", "clean"),
+                "tier": t.tier,
+                "model_id": t.model_id,
+                "correct": correct,
+                "finish_reason": t.finish_reason,
+                "prompt_tokens": t.prompt_tokens,
+                "output_tokens": t.output_tokens,
+                "cost_usd": t.cost_usd,
+                "t_total_s": t.t_total_s,
+                "t_ttft_s": t.t_ttft_s,
+                "tpot_s": t.tpot_s,
+                "ttft_measured": t.ttft_measured,
+                "energy_j": t.energy_j,
+                "energy_method": t.energy_method,
+                "thermal_state": t.thermal_state,
+                **{s: getattr(t, s) for s in SIGNALS},
+                "verifier_mean_logprob": v.mean_logprob if v else None,
+                "verifier_min_logprob": v.min_logprob if v else None,
+                "verifier_t_s": v.t_prefill_s if v else None,
+                "verifier_energy_j": v.energy_j if v else None,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _local_joules(x) -> float:
+    """Energy of a call on this machine; hosted/unknown energy (None or NaN) counts as 0 local J."""
+    return 0.0 if x is None or (isinstance(x, float) and np.isnan(x)) else float(x)
 
 
 @dataclass
 class PolicyEvaluationResult:
-    """Aggregated evaluation metrics for a single routing policy."""
     policy_name: str
-    total_queries: int
+    n_prompts: int
+    n_scored: int
     accuracy: float
-    total_cost_usd: float
     avg_cost_usd: float
     mean_latency_s: float
     p50_latency_s: float
     p95_latency_s: float
     p99_latency_s: float
-    mean_ttft_s: float
-    mean_tpot_s: float
-    total_energy_j: float
     avg_energy_j: float
-    tier_distribution: Dict[str, float]  # e.g. {"small": 0.65, "medium": 0.25, "large": 0.10}
-    escalation_tax_ratio: float  # Total latency with tax / Direct optimal latency
-    wasted_latency_s: float
-    wasted_cost_usd: float
+    tier_distribution: Dict[str, float]
+    escalation_rate: float
+    wasted_latency_share: float
+    wasted_energy_share: float
+    wasted_cost_share: float
     per_source_accuracy: Dict[str, float] = field(default_factory=dict)
+
+    def as_row(self) -> Dict:
+        d = {k: v for k, v in self.__dict__.items() if k not in ("tier_distribution", "per_source_accuracy")}
+        d.update({f"share_{t}": v for t, v in self.tier_distribution.items()})
+        return d
 
 
 class ReplayEngine:
-    """Executes offline trace replay across benchmark datasets."""
+    def __init__(self, outcomes: pd.DataFrame, prompts: Iterable[Dict], tiers: Optional[Sequence[str]] = None):
+        self.prompts = {p["prompt_id"]: p for p in prompts}
+        have = [t for t in TIER_ORDER if t in set(outcomes["tier"])] if len(outcomes) else []
+        self.tiers = [t for t in TIER_ORDER if t in (tiers or have)]
+        complete = outcomes.groupby("prompt_id")["tier"].apply(lambda s: set(self.tiers) <= set(s))
+        ids = sorted(complete[complete].index)
+        self.outcomes = outcomes[outcomes.prompt_id.isin(ids) & outcomes.tier.isin(self.tiers)]
+        self.by_prompt: Dict[str, Dict[str, Dict]] = {}
+        for rec in self.outcomes.to_dict("records"):
+            self.by_prompt.setdefault(rec["prompt_id"], {})[rec["tier"]] = rec
+        self.prompt_ids = ids
 
-    def __init__(self, store: TraceStore):
-        self.store = store
-
-    def load_traces_for_prompts(
-        self,
-        prompt_items: List[Dict[str, Any]],
-    ) -> Dict[str, Dict[str, TraceRow]]:
-        """Load and index all stored traces for the given prompts by (prompt_id, tier)."""
-        traces_by_prompt: Dict[str, Dict[str, TraceRow]] = {}
-        with self.store._get_connection() as conn:
-            cursor = conn.execute("SELECT * FROM traces;")
-            for r in cursor.fetchall():
-                row_dict = dict(r)
-                # Map integer booleans
-                if "cache_disabled" in row_dict:
-                    row_dict["cache_disabled"] = bool(row_dict["cache_disabled"])
-                t_row = TraceRow(**row_dict)
-                pid = t_row.prompt_id
-                tier = t_row.tier.lower()
-                traces_by_prompt.setdefault(pid, {})[tier] = t_row
-
-        return traces_by_prompt
-
-    def evaluate_policy(
-        self,
-        policy: BasePolicy,
-        dataset_items: List[Dict[str, Any]],
-        traces_by_prompt: Dict[str, Dict[str, TraceRow]],
-    ) -> PolicyEvaluationResult:
-        """Replay a single policy over the dataset items."""
-        correct_count = 0
-        total_cost = 0.0
-        total_energy = 0.0
-        latencies: List[float] = []
-        ttfts: List[float] = []
-        tpots: List[float] = []
-        wasted_latency = 0.0
-        wasted_cost = 0.0
-        tier_counts = {"small": 0, "medium": 0, "large": 0}
-        source_correct: Dict[str, int] = {}
-        source_total: Dict[str, int] = {}
-
-        evaluated_queries = 0
-
-        for item in dataset_items:
-            pid = item["prompt_id"]
-            ds = item["dataset"]
-            ref = item.get("reference_answer", "")
-            meta = item.get("metadata", {})
-
-            traces = traces_by_prompt.get(pid, {})
-            if not traces:
-                continue
-
-            evaluated_queries += 1
-            source_total[ds] = source_total.get(ds, 0) + 1
-
-            # Route query via policy
-            chosen_tier, chosen_trace, route_meta = policy.route(item, traces)
-            tier_counts[chosen_tier] = tier_counts.get(chosen_tier, 0) + 1
-
-            # Determine task correctness
-            is_correct = score_prediction(ds, chosen_trace.output_text, ref, meta)
-            if is_correct:
-                correct_count += 1
-                source_correct[ds] = source_correct.get(ds, 0) + 1
-
-            # Compute effective cost and latency including escalation tax
-            effective_latency = chosen_trace.t_total_s
-            effective_cost = chosen_trace.cost_usd
-            effective_energy = chosen_trace.energy_j or 0.0
-
-            if route_meta.get("escalated"):
-                w_lat = route_meta.get("wasted_latency_s", 0.0)
-                w_c = route_meta.get("wasted_cost_usd", 0.0)
-                w_e = route_meta.get("wasted_energy_j", 0.0)
-                effective_latency += w_lat
-                effective_cost += w_c
-                effective_energy += w_e
-                wasted_latency += w_lat
-                wasted_cost += w_c
-
-            latencies.append(effective_latency)
-            ttfts.append(chosen_trace.t_ttft_s)
-            tpots.append(chosen_trace.tpot_s)
-            total_cost += effective_cost
-            total_energy += effective_energy
-
-        n = max(1, evaluated_queries)
-        acc = correct_count / n
-        lat_arr = np.array(latencies) if latencies else np.array([0.0])
-
-        per_source_acc = {
-            s: round(source_correct.get(s, 0) / max(1, source_total.get(s, 0)), 4)
-            for s in source_total
-        }
-
-        tier_dist = {
-            t: round(tier_counts.get(t, 0) / n, 4)
-            for t in ["small", "medium", "large"]
-        }
-
-        # Escalation tax ratio: total latency / (total latency - wasted latency)
-        net_lat = sum(latencies)
-        ideal_lat = max(1e-6, net_lat - wasted_latency)
-        tax_ratio = round(net_lat / ideal_lat, 4)
-
+    def evaluate(self, policy: BasePolicy, prompt_ids: Optional[Sequence[str]] = None) -> PolicyEvaluationResult:
+        if isinstance(policy, RandomMixPolicy):
+            policy.reset()
+        ids = list(prompt_ids) if prompt_ids is not None else self.prompt_ids
+        lat, cost, energy, served_correct, served_ds = [], [], [], [], []
+        w_lat = w_cost = w_energy = 0.0
+        counts = {t: 0 for t in self.tiers}
+        escalations = 0
+        for pid in ids:
+            oc = self.by_prompt[pid]
+            calls = policy.calls(self.prompts[pid], oc, self.tiers)
+            served = calls[-1]
+            counts[served] += 1
+            escalations += len(calls) > 1
+            c_lat = [oc[t]["t_total_s"] for t in calls]
+            c_cost = [oc[t]["cost_usd"] for t in calls]
+            # Hosted calls have no energy figure (None/NaN): they add 0 *local* joules.
+            c_en = [_local_joules(oc[t]["energy_j"]) for t in calls]
+            lat.append(sum(c_lat))
+            cost.append(sum(c_cost))
+            energy.append(sum(c_en))
+            w_lat += sum(c_lat[:-1])
+            w_cost += sum(c_cost[:-1])
+            w_energy += sum(c_en[:-1])
+            served_correct.append(oc[served]["correct"])
+            served_ds.append(oc[served]["dataset"])
+        n = max(1, len(ids))
+        scored = [(c, d) for c, d in zip(served_correct, served_ds) if c is not None]
+        acc = float(np.mean([c for c, _ in scored])) if scored else float("nan")
+        per_src = {}
+        for d in sorted({d for _, d in scored}):
+            vals = [c for c, dd in scored if dd == d]
+            per_src[d] = float(np.mean(vals))
+        la = np.array(lat) if lat else np.zeros(1)
         return PolicyEvaluationResult(
             policy_name=policy.name,
-            total_queries=evaluated_queries,
-            accuracy=round(acc, 4),
-            total_cost_usd=round(total_cost, 6),
-            avg_cost_usd=round(total_cost / n, 8),
-            mean_latency_s=round(float(np.mean(lat_arr)), 4),
-            p50_latency_s=round(float(np.percentile(lat_arr, 50)), 4),
-            p95_latency_s=round(float(np.percentile(lat_arr, 95)), 4),
-            p99_latency_s=round(float(np.percentile(lat_arr, 99)), 4),
-            mean_ttft_s=round(float(np.mean(ttfts)) if ttfts else 0.0, 4),
-            mean_tpot_s=round(float(np.mean(tpots)) if tpots else 0.0, 4),
-            total_energy_j=round(total_energy, 4),
-            avg_energy_j=round(total_energy / n, 4),
-            tier_distribution=tier_dist,
-            escalation_tax_ratio=tax_ratio,
-            wasted_latency_s=round(wasted_latency, 4),
-            wasted_cost_usd=round(wasted_cost, 6),
-            per_source_accuracy=per_source_acc,
+            n_prompts=len(ids),
+            n_scored=len(scored),
+            accuracy=acc,
+            avg_cost_usd=float(np.sum(cost) / n),
+            mean_latency_s=float(la.mean()),
+            p50_latency_s=float(np.percentile(la, 50)),
+            p95_latency_s=float(np.percentile(la, 95)),
+            p99_latency_s=float(np.percentile(la, 99)),
+            avg_energy_j=float(np.sum(energy) / n),
+            tier_distribution={t: counts[t] / n for t in self.tiers},
+            escalation_rate=escalations / n,
+            wasted_latency_share=w_lat / max(1e-12, float(np.sum(lat))),
+            wasted_energy_share=w_energy / max(1e-12, float(np.sum(energy))),
+            wasted_cost_share=w_cost / max(1e-12, float(np.sum(cost))) if np.sum(cost) > 0 else 0.0,
+            per_source_accuracy=per_src,
         )
 
-    def print_frontier_table(self, results: List[PolicyEvaluationResult]):
-        """Render the Policy Frontier comparison table across baselines."""
-        table = Table(title="CAMIR Replay Frontier: Baselines & Routing Policies", show_header=True)
-        table.add_column("Policy", style="cyan", no_wrap=True)
-        table.add_column("Accuracy", justify="right", style="bold green")
-        table.add_column("Avg Cost ($)", justify="right", style="yellow")
-        table.add_column("p50 Lat (ms)", justify="right")
-        table.add_column("p95 Lat (ms)", justify="right")
-        table.add_column("Energy (J)", justify="right")
-        table.add_column("Tier Dist (S/M/L)", justify="center")
-        table.add_column("Tax Ratio", justify="right", style="red")
 
-        for r in results:
-            d = r.tier_distribution
-            dist_str = f"{int(d.get('small',0)*100)}% / {int(d.get('medium',0)*100)}% / {int(d.get('large',0)*100)}%"
-            table.add_row(
-                r.policy_name,
-                f"{r.accuracy * 100:.1f}%",
-                f"${r.avg_cost_usd:.6f}",
-                f"{r.p50_latency_s * 1000:.1f}",
-                f"{r.p95_latency_s * 1000:.1f}",
-                f"{r.avg_energy_j:.2f} J",
-                dist_str,
-                f"{r.escalation_tax_ratio:.2f}x",
-            )
-        console.print(table)
+def crossfit_feature_router(engine: ReplayEngine, folds: int = 5, seed: int = 42) -> Dict[str, float]:
+    """P(small correct) per prompt from a logistic model fitted on the other folds.
+
+    Folds are formed over group_id, so a prompt's noisy twins never train its own prediction.
+    """
+    rows = engine.outcomes[(engine.outcomes.tier == "small") & engine.outcomes.correct.notna()]
+    groups = sorted(rows.group_id.unique())
+    rng = np.random.default_rng(seed)
+    rng.shuffle(groups)
+    fold_of = {g: i % folds for i, g in enumerate(groups)}
+    X_all = {pid: prompt_features(engine.prompts[pid]["prompt"]) for pid in engine.prompt_ids}
+    out: Dict[str, float] = {}
+    for f in range(folds):
+        tr = rows[rows.group_id.map(fold_of) != f]
+        X = np.stack([X_all[p] for p in tr.prompt_id])
+        y = tr.correct.astype(float).values
+        params = fit_logistic(X, y)
+        for pid in engine.prompt_ids:
+            g = engine.prompts[pid].get("group_id", pid)
+            if fold_of.get(g, zlib.crc32(g.encode()) % folds) == f:
+                out[pid] = float(predict_logistic(params, X_all[pid][None, :])[0])
+    return out
+
+
+def auroc(scores: Sequence[float], labels: Sequence[bool]) -> float:
+    """Probability a random correct answer scores higher than a random wrong one (ties = 0.5)."""
+    s = np.asarray(scores, float)
+    y = np.asarray(labels, bool)
+    pos, neg = s[y], s[~y]
+    if len(pos) == 0 or len(neg) == 0:
+        return float("nan")
+    gt = (pos[:, None] > neg[None, :]).sum() + 0.5 * (pos[:, None] == neg[None, :]).sum()
+    return float(gt / (len(pos) * len(neg)))

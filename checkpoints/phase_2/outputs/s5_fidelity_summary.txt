@@ -1,0 +1,11 @@
+================================================================================
+CAMIR PHASE 2 CHECKPOINT: S5_FIDELITY_SUMMARY
+================================================================================
+Timestamp (UTC): 2026-12-03 07:49:20 UTC
+Hardware:        Apple M4 (10 cores, 16.0GB)
+Thermal State:   nominal
+================================================================================
+S5 replay-vs-live fidelity (n up to 30 per tier)
+
+small: 30 prompts | identical text 30/30 | same score 30/30 | live/cached latency ratio median 0.74 (p10 0.51, p90 0.87)
+medium: 30 prompts | identical text 30/30 | same score 30/30 | live/cached latency ratio median 0.68 (p10 0.53, p90 1.00)

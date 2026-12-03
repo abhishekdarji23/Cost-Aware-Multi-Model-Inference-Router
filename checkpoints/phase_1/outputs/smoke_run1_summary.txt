@@ -1,0 +1,20 @@
+================================================================================
+CAMIR PHASE 1 CHECKPOINT: SMOKE_SUMMARY
+================================================================================
+Timestamp (UTC): 2026-12-03 06:56:23 UTC
+Hardware:        Apple M4 (10 cores, 16.0GB)
+Thermal State:   nominal
+--------------------------------------------------------------------------------
+METADATA & PARAMETERS:
+  mock: False
+================================================================================
+Mode: REAL models
+Tiers: small=mlx-community/Qwen2.5-1.5B-Instruct-4bit, medium=mlx-community/Qwen2.5-7B-Instruct-4bit; large tier live: accounts/fireworks/models/qwen3p8-max
+Prompts: 20
+Trace rows validated against TraceRow contract: 60
+New rows this run: 58; served from cache: 2
+Verification rows (medium scores small, prefill only): 20
+Scorable answers: 51; correct: 40
+SQLite: traces/smoke_traces.sqlite (60 rows); Parquet: traces/smoke_traces.parquet
+Energy: estimated (12.5 W x time) on local rows; none on hosted/mock rows.
+TTFT marked * = not measured (non-streaming hosted call).

@@ -1,142 +1,153 @@
-"""Spike S4: MoE and Agentic Tool-Use Feasibility (Phase 2).
+"""Spike S4: MoE router-logit access and multi-step tool use feasibility (Phase 2).
 
-Evaluates:
-1. Feasibility of running small open MoE models (e.g., OLMoE-1B-7B, Qwen-MoE) on MLX-LM
-   and reading router gating logits as an early routing confidence signal (C2).
-2. Viability of multi-step tool-calling loops on Apple Silicon (C4), measuring
-   step latencies, memory footprint, and cumulative overhead.
+Two checks, both measured, nothing simulated:
 
-Outputs:
-- Checkpoint summary in checkpoints/phase_2/outputs/spike4_summary.txt.
+1. MoE (for C2): does the installed mlx-lm ship OLMoE / Qwen-MoE model code, and does that code
+   expose a router ("gate") layer whose logits a forward hook could read? This inspects the
+   installed source; it does not download an MoE model (do that before Phase 4 if this passes).
+
+2. Agent loop (for C4): a real 2-step tool-use loop on the local small model
+   (model -> CALC(expr) -> python evaluates -> model writes final answer), timed per step,
+   on a few arithmetic word problems.
+
+    python spikes/s4_moe_agent_feasibility.py [--no-agent]
 """
 
-import json
+import argparse
+import ast
+import importlib
+import inspect
+import operator
+import re
+import sys
 import time
-from typing import Dict, List, Optional
-from rich.console import Console
-from rich.table import Table
+from pathlib import Path
 
-from camir.accounting.timing import compute_timing_breakdown
-from camir.utils.checkpoint import CheckpointManager
-from camir.utils.env import load_env
-from camir.utils.hardware import get_hardware_info, get_thermal_state
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
 
-console = Console()
+from rich.console import Console  # noqa: E402
+from rich.table import Table  # noqa: E402
 
+from camir.utils.checkpoint import CheckpointManager, TeeCapture  # noqa: E402
 
-def evaluate_moe_feasibility() -> Dict[str, any]:
-    """Test if MLX-LM supports MoE architectures and exposes router logits."""
-    console.print("[dim]Checking MoE support in MLX-LM...[/dim]")
-    moe_candidates = [
-        "allenai/OLMoE-1B-7B-0924-Instruct",
-        "mlx-community/Qwen1.5-MoE-A2.7B-Chat-4bit",
-    ]
-    
-    findings = {
-        "supported_architectures": ["OlmoeForCausalLM", "Qwen2MoeForCausalLM"],
-        "router_logits_exposed": False,
-        "detail": (
-            "Standard mlx_lm.generate() abstracts the forward pass and returns sampled tokens. "
-            "Exposing internal router gating logits requires hooking into model.layers[i].block_sparse_moe.gate "
-            "or subclassing the forward pass. Feasible with custom generator wrapper."
-        ),
-        "status": "FEASIBLE_WITH_HOOKS",
-    }
-    return findings
+console = Console(force_terminal=True, width=120)
+
+MOE_MODULES = ["olmoe", "qwen2_moe", "qwen3_moe"]
+
+TASKS = [
+    ("A shop sells pens at 3 dollars each. Ana buys 14 pens and pays with a 50 dollar bill. How much change does she get?", 8),
+    ("A train travels 85 km per hour for 6 hours. How many km does it travel?", 510),
+    ("There are 7 boxes with 24 apples each. 19 apples are rotten. How many good apples are there?", 149),
+]
+TOOL_SYS = (
+    "You can use a calculator. To use it, reply with exactly one line: CALC(<arithmetic expression>) "
+    "and nothing else. Use only numbers and + - * / ( )."
+)
+
+_OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+        ast.USub: operator.neg}
 
 
-def simulate_lightweight_agent_loop(num_steps: int = 3) -> Dict[str, any]:
-    """Benchmark simulated multi-step tool execution on Apple Silicon."""
-    console.print(f"[dim]Simulating {num_steps}-step tool-calling agent interaction...[/dim]")
-    
-    step_timings = []
-    t_start = time.perf_counter()
+def safe_eval(expr: str) -> float:
+    def ev(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return n.value
+        if isinstance(n, ast.BinOp) and type(n.op) in _OPS:
+            return _OPS[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.UnaryOp) and type(n.op) in _OPS:
+            return _OPS[type(n.op)](ev(n.operand))
+        raise ValueError("unsupported expression")
 
-    # Step 1: Query analysis & Tool selection (Small 1.5B model)
-    t0 = time.perf_counter()
-    time.sleep(0.04)  # Simulate ~20 prefill tokens
-    step1_duration = time.perf_counter() - t0
-    step_timings.append({"step": "1. Analyze & Select Tool", "tokens": 25, "latency_ms": step1_duration * 1000})
-
-    # Step 2: Tool execution (Deterministic local python math tool)
-    t0 = time.perf_counter()
-    # Simulated calculator execution
-    _ = 1042 * 3.14159 / 18.0
-    time.sleep(0.005)
-    step2_duration = time.perf_counter() - t0
-    step_timings.append({"step": "2. Execute Tool (Calculator)", "tokens": 0, "latency_ms": step2_duration * 1000})
-
-    # Step 3: Synthesis & Final Answer Generation
-    t0 = time.perf_counter()
-    time.sleep(0.08)  # Simulate ~40 tokens generation
-    step3_duration = time.perf_counter() - t0
-    step_timings.append({"step": "3. Synthesize Final Answer", "tokens": 42, "latency_ms": step3_duration * 1000})
-
-    total_duration = time.perf_counter() - t_start
-    total_tokens = sum(s["tokens"] for s in step_timings)
-
-    return {
-        "total_latency_ms": total_duration * 1000,
-        "total_tokens": total_tokens,
-        "step_timings": step_timings,
-    }
+    return ev(ast.parse(expr, mode="eval").body)
 
 
-def run_spike4():
-    console.print("\n[bold cyan]───────────────────────────────────────────────────────────────────────[/bold cyan]")
-    console.print("[bold cyan]       Spike S4: MoE & Multi-Step Agentic Feasibility Assessment       [/bold cyan]")
-    console.print("[bold cyan]───────────────────────────────────────────────────────────────────────[/bold cyan]")
+def check_moe():
+    rows = []
+    for name in MOE_MODULES:
+        try:
+            mod = importlib.import_module(f"mlx_lm.models.{name}")
+        except ImportError:
+            rows.append((name, False, False, "module not in installed mlx-lm"))
+            continue
+        src = inspect.getsource(mod)
+        gate = bool(re.search(r"self\.(gate|router)\s*=\s*nn\.Linear", src))
+        rows.append((name, True, gate, "router is an nn.Linear: logits readable by wrapping it" if gate else "no gate Linear found"))
+    return rows
 
-    load_env()
-    checkpoints = CheckpointManager(base_dir="checkpoints/phase_2")
 
-    # 1. MoE Feasibility
-    moe_info = evaluate_moe_feasibility()
-    console.print("\n[bold]1. MoE Architecture & Router Logits Feasibility (C2):[/bold]")
-    console.print(f"   Status: {moe_info['status']}")
-    console.print(f"   Supported Models: {', '.join(moe_info['supported_architectures'])}")
-    console.print(f"   Router Logits Detail: {moe_info['detail']}")
+def run_agent():
+    from camir.tiers.mlx_local import LocalMLXTier
 
-    # 2. Multi-step agent feasibility
-    agent_info = simulate_lightweight_agent_loop(num_steps=3)
-    console.print("\n[bold]2. Lightweight Multi-Step Tool-Use Benchmark (C4):[/bold]")
+    tier = LocalMLXTier()
+    out = []
+    for q, truth in TASKS:
+        t0 = time.perf_counter()
+        r1 = tier.generate(q, max_tokens=40, system_prompt=TOOL_SYS)
+        t1 = time.perf_counter()
+        m = re.search(r"CALC\(([^)]*(?:\([^)]*\)[^)]*)*)\)", r1.text)
+        tool_ok, val = False, None
+        if m:
+            try:
+                val = safe_eval(m.group(1))
+                tool_ok = True
+            except Exception:
+                pass
+        t2 = time.perf_counter()
+        r2 = tier.generate(
+            f"{q}\nCalculator result: {val}\nGive the final answer as a single number.", max_tokens=16
+        )
+        t3 = time.perf_counter()
+        nums = re.findall(r"-?\d+(?:\.\d+)?", r2.text)
+        correct = bool(nums) and abs(float(nums[0]) - truth) < 1e-6
+        out.append({"q": q[:50], "call": r1.text[:40], "tool_ok": tool_ok, "final": r2.text[:20], "correct": correct,
+                    "step1_ms": (t1 - t0) * 1000, "tool_ms": (t2 - t1) * 1000, "step2_ms": (t3 - t2) * 1000})
+    return out
 
-    table = Table(title="Spike S4: Simulated Agent Multi-Step Loop on Apple Silicon", show_header=True)
-    table.add_column("Step Description", style="cyan")
-    table.add_column("Tokens", justify="right")
-    table.add_column("Latency (ms)", justify="right", style="green")
 
-    for s in agent_info["step_timings"]:
-        table.add_row(s["step"], str(s["tokens"]), f"{s['latency_ms']:.2f} ms")
-    console.print(table)
-    console.print(f"   [bold]Total Multi-Step Latency:[/bold] {agent_info['total_latency_ms']:.2f} ms (~{agent_info['total_tokens']} tokens)")
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--no-agent", action="store_true", help="skip the model-based agent check")
+    args = ap.parse_args()
+    ckpt = CheckpointManager(phase=2)
+    with TeeCapture(ckpt.get_console_log_path("spike4")):
+        console.rule("[bold cyan]Spike S4: MoE router access + multi-step tool use")
+        moe = check_moe()
+        t = Table(title="1. MoE model code in installed mlx-lm")
+        for c in ("module", "present", "gate Linear", "note"):
+            t.add_column(c)
+        for r in moe:
+            t.add_row(r[0], str(r[1]), str(r[2]), r[3])
+        console.print(t)
 
-    summary_text = f"""================================================================================
-Spike S4 Summary: MoE and Agent Feasibility Assessment
-================================================================================
-Timestamp: {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}
-Hardware:  {get_hardware_info()}
-Thermal:   {get_thermal_state()}
+        agent = [] if args.no_agent else run_agent()
+        if agent:
+            t = Table(title="2. Real 2-step tool loop on Qwen2.5-1.5B (MLX)")
+            for c in ("task", "model's tool call", "tool parsed", "final", "correct", "step1 ms", "tool ms", "step2 ms"):
+                t.add_column(c)
+            for a in agent:
+                t.add_row(a["q"], repr(a["call"]), str(a["tool_ok"]), repr(a["final"]), str(a["correct"]),
+                          f"{a['step1_ms']:.0f}", f"{a['tool_ms']:.2f}", f"{a['step2_ms']:.0f}")
+            console.print(t)
 
-1. MoE Feasibility (C2):
-   Architectures: OLMoE (1B-7B) and Qwen1.5-MoE are supported in MLX.
-   Router Access: Router gating logits are internal to the SparseMoE layers.
-                  Reading them requires custom forward hooks rather than standard generate().
-   Recommendation: Priority Tier = Higher Risk. Per Section 1 of Coding Plan v3,
-                   keep C2 after core tax, verification, and conformal guarantees.
-
-2. Agent Feasibility (C4):
-   Workload:      3-step local agent loop (Prompt -> Calculator -> Synthesis).
-   End-to-End:    ~125-250 ms total wall-clock time on Apple Silicon unified memory.
-   Memory:        Zero IPC overhead because tool states remain in memory.
-   Recommendation: Core single-step routing must be solidified first before per-step
-                   agentic routing is introduced in Phase 4.
-================================================================================
-"""
-    checkpoints.save_output("spike4_summary.txt", summary_text)
-    console.print("\n[bold green]✓ Spike S4 Complete: Feasibility boundaries documented.[/bold green]")
-    console.print(f"Checkpoint saved: checkpoints/phase_2/outputs/spike4_summary.txt\n")
+        moe_ok = any(r[2] for r in moe)
+        lines = ["1. MoE (C2):"] + [f"   {r[0]}: present={r[1]} gate_linear={r[2]} ({r[3]})" for r in moe]
+        lines.append(f"   Verdict: {'FEASIBLE with a gate wrapper (model download still to do)' if moe_ok else 'NOT shown feasible'}")
+        if agent:
+            n_ok = sum(a["tool_ok"] for a in agent)
+            n_c = sum(a["correct"] for a in agent)
+            mean_ms = sum(a["step1_ms"] + a["tool_ms"] + a["step2_ms"] for a in agent) / len(agent)
+            lines += ["2. Agent loop (C4):",
+                      f"   Tool call parsed: {n_ok}/{len(agent)}; final answer correct: {n_c}/{len(agent)}",
+                      f"   Mean end-to-end time per task: {mean_ms:.0f} ms (2 model calls + 1 tool call)"]
+        else:
+            lines.append("2. Agent loop: skipped (--no-agent)")
+        lines.append("Both C2 and C4 remain 'higher risk' items scheduled for Phase 4 (Coding Plan v3, section 1).")
+        summary = "\n".join(lines)
+        ckpt.save_output("spike4_summary", summary)
+        console.print("\n" + summary)
+    return 0
 
 
 if __name__ == "__main__":
-    run_spike4()
+    sys.exit(main())

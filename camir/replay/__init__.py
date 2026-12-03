@@ -1,20 +1,22 @@
-"""Replay engine and baseline policies for CAMIR."""
+"""Replay engine and Phase 2 baseline policies."""
 
 from camir.replay.baselines import (
-    BasePolicy,
-    AlwaysSmallPolicy,
-    AlwaysMediumPolicy,
     AlwaysLargePolicy,
-    RandomMixPolicy,
-    OraclePolicy,
-    LogprobCascadePolicy,
+    AlwaysMediumPolicy,
+    AlwaysSmallPolicy,
+    AlwaysTierPolicy,
+    BasePolicy,
     ComplexityRouterPolicy,
     FeatureRouterPolicy,
+    LogprobCascadePolicy,
+    OraclePolicy,
+    RandomMixPolicy,
 )
-from camir.replay.engine import ReplayEngine, PolicyEvaluationResult
+from camir.replay.engine import PolicyEvaluationResult, ReplayEngine, auroc, build_outcomes, crossfit_feature_router
 
 __all__ = [
     "BasePolicy",
+    "AlwaysTierPolicy",
     "AlwaysSmallPolicy",
     "AlwaysMediumPolicy",
     "AlwaysLargePolicy",
@@ -25,4 +27,7 @@ __all__ = [
     "FeatureRouterPolicy",
     "ReplayEngine",
     "PolicyEvaluationResult",
+    "build_outcomes",
+    "crossfit_feature_router",
+    "auroc",
 ]

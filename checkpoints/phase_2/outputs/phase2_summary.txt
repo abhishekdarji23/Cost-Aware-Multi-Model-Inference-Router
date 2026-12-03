@@ -1,25 +1,74 @@
 ================================================================================
 CAMIR PHASE 2 CHECKPOINT: PHASE2_SUMMARY
 ================================================================================
-Timestamp (UTC): 2026-10-29 08:58:22 UTC
+Timestamp (UTC): 2026-12-03 07:57:56 UTC
 Hardware:        Apple M4 (10 cores, 16.0GB)
 Thermal State:   nominal
 ================================================================================
-================================================================================
-CAMIR Phase 2 Summary: Trace-First Data Pipeline and Baseline Frontiers
-================================================================================
-Timestamp: 2026-10-29 08:58:22 UTC
-Hardware:  Apple M4 (10 cores, 16.0GB)
-Thermal:   nominal
-Evaluated Test Prompts: 672
+CAMIR Phase 2 — replay over cached traces
 
-Baseline Policy Evaluation Results:
-- always-small                        | Acc:  44.4% | Avg Cost: $0.000000 | p50: 1458.3 ms | Energy: 19.50 J | Tax: 1.00x
-- always-medium                       | Acc:  44.4% | Avg Cost: $0.000000 | p50: 6591.7 ms | Energy: 89.47 J | Tax: 1.00x
-- always-large                        | Acc:  38.9% | Avg Cost: $0.000236 | p50: 1078.3 ms | Energy:  0.00 J | Tax: 1.00x
-- random-mix                          | Acc:  44.4% | Avg Cost: $0.000011 | p50: 1825.0 ms | Energy: 45.32 J | Tax: 1.00x
-- oracle                              | Acc:  77.8% | Avg Cost: $0.000050 | p50: 1438.7 ms | Energy: 23.94 J | Tax: 1.00x
-- logprob-cascade (tau=-0.5)          | Acc:  38.9% | Avg Cost: $0.000236 | p50: 2676.4 ms | Energy: 19.50 J | Tax: 1.55x
-- complexity-router (LiteLLM-style)   | Acc:  44.4% | Avg Cost: $0.000218 | p50: 1196.5 ms | Energy:  3.49 J | Tax: 1.00x
-- feature-router (thresh=0.5)         | Acc:  50.0% | Avg Cost: $0.000192 | p50: 1225.7 ms | Energy:  6.25 J | Tax: 1.00x
-================================================================================
+Hardware: Apple M4 (10 cores, 16.0GB)
+Tiers replayed: small=mlx-community/Qwen2.5-1.5B-Instruct-4bit, medium=mlx-community/Qwen2.5-7B-Instruct-4bit, large=accounts/fireworks/models/qwen3p8-max
+Prompts traced on every tier: 275 (183 of them noisy twins); scorable: 267
+Energy is ESTIMATED (constant 12.5 W x wall time), not measured, and covers this laptop only: hosted calls add 0 local J (provider energy unknown).
+Hosted (large) tier: TTFT/TPOT not measured (non-streaming API); only end-to-end latency.
+
+E1 TABLE
+| source | tier | n | n_scored | accuracy | acc_clean_only | usd_per_query | ttft_ms | tpot_ms | p50_ms | p95_ms | p99_ms | energy_J_per_query | mean_out_tokens | truncated |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| arc_easy | small | 62 | 62 | 72.6% | 75.0% | 0.000000 | 196 | 14.9 | 216 | 399 | 432 | 3.03 (est.) | 4 | 6.5% |
+| arc_easy | medium | 62 | 62 | 91.9% | 95.0% | 0.000000 | 964 | 60.8 | 1119 | 2105 | 2341 | 15.19 (est.) | 5 | 16.1% |
+| arc_easy | large | 62 | 62 | 100.0% | 100.0% | 0.000326 | not measured | not measured | 826 | 1283 | 2227 | none | 16 | 96.8% |
+| bigcodebench | small | 29 | 29 | 3.4% | 12.5% | 0.000000 | 338 | 15.1 | 2153 | 4579 | 4914 | 28.46 (est.) | 128 | 0.0% |
+| bigcodebench | medium | 29 | 29 | 3.4% | 12.5% | 0.000000 | 1601 | 59.6 | 9941 | 17838 | 23194 | 134.47 (est.) | 154 | 0.0% |
+| bigcodebench | large | 29 | 29 | 55.2% | 62.5% | 0.001616 | not measured | not measured | 1918 | 4561 | 6047 | none | 205 | 3.4% |
+| gsm8k | small | 32 | 32 | 43.8% | 37.5% | 0.000000 | 272 | 14.7 | 2570 | 4776 | 5873 | 36.36 (est.) | 181 | 9.4% |
+| gsm8k | medium | 32 | 32 | 59.4% | 62.5% | 0.000000 | 1228 | 57.6 | 13446 | 23113 | 25951 | 174.30 (est.) | 221 | 12.5% |
+| gsm8k | large | 32 | 32 | 100.0% | 100.0% | 0.001171 | not measured | not measured | 1732 | 2466 | 3296 | none | 148 | 0.0% |
+| humaneval | small | 20 | 20 | 65.0% | 50.0% | 0.000000 | 356 | 16.3 | 1433 | 2097 | 2833 | 18.84 (est.) | 75 | 0.0% |
+| humaneval | medium | 20 | 20 | 90.0% | 87.5% | 0.000000 | 1629 | 62.1 | 5746 | 9053 | 9124 | 72.38 (est.) | 70 | 0.0% |
+| humaneval | large | 20 | 20 | 100.0% | 100.0% | 0.001726 | not measured | not measured | 2141 | 2446 | 2651 | none | 225 | 0.0% |
+| mmlu | small | 56 | 56 | 41.1% | 40.0% | 0.000000 | 226 | 17.8 | 229 | 432 | 782 | 3.50 (est.) | 3 | 7.1% |
+| mmlu | medium | 56 | 56 | 67.9% | 70.0% | 0.000000 | 1271 | 70.6 | 1403 | 2862 | 4469 | 19.80 (est.) | 5 | 25.0% |
+| mmlu | large | 56 | 56 | 91.1% | 95.0% | 0.000375 | not measured | not measured | 816 | 1174 | 2051 | none | 16 | 100.0% |
+| mmlu_pro | small | 68 | 68 | 20.6% | 35.0% | 0.000000 | 332 | 14.0 | 370 | 654 | 758 | 5.03 (est.) | 6 | 20.6% |
+| mmlu_pro | medium | 68 | 68 | 23.5% | 25.0% | 0.000000 | 1847 | 68.4 | 1694 | 3901 | 4895 | 25.25 (est.) | 3 | 13.2% |
+| mmlu_pro | large | 68 | 68 | 61.8% | 65.0% | 0.000541 | not measured | not measured | 831 | 1762 | 2760 | none | 16 | 100.0% |
+| wildchat | small | 8 | 0 | unscored | - | 0.000000 | 1203 | 23.8 | 5587 | 10190 | 10651 | 70.30 (est.) | 187 | 62.5% |
+| wildchat | medium | 8 | 0 | unscored | - | 0.000000 | 5906 | 101.1 | 23329 | 56309 | 62600 | 350.25 (est.) | 217 | 75.0% |
+| wildchat | large | 8 | 0 | unscored | - | 0.002120 | not measured | not measured | 2371 | 3342 | 3395 | none | 198 | 62.5% |
+| ALL | small | 275 | 267 | 41.2% | 45.2% | 0.000000 | 300 | 15.7 | 372 | 4078 | 6058 | 13.29 (est.) | 48 | 10.9% |
+| ALL | medium | 275 | 267 | 55.8% | 60.7% | 0.000000 | 1535 | 64.1 | 1790 | 18774 | 25503 | 63.62 (est.) | 56 | 15.6% |
+| ALL | large | 275 | 267 | 83.5% | 86.9% | 0.000778 | not measured | not measured | 899 | 2623 | 3470 | none | 72 | 69.1% |
+
+BASELINES
+| policy | accuracy | usd/query | mean ms | p95 ms | p99 ms | local J/query (est.) | tier mix S/M/L | escalated | wasted time |
+|---|---|---|---|---|---|---|---|---|---|
+| always-small | 41.2% | 0.000000 | 1063 | 4078 | 6058 | 13.29 | 100/0/0 | 0.0% | 0.0% |
+| always-medium | 55.8% | 0.000000 | 5089 | 18774 | 25503 | 63.62 | 0/100/0 | 0.0% | 0.0% |
+| always-large | 83.5% | 0.000778 | 1303 | 2623 | 3470 | 0.00 | 0/0/100 | 0.0% | 0.0% |
+| random-mix | 60.7% | 0.000245 | 2533 | 11679 | 24052 | 26.56 | 36/31/32 | 0.0% | 0.0% |
+| oracle | 84.3% | 0.000197 | 1626 | 5503 | 16095 | 16.55 | 58/19/23 | 0.0% | 0.0% |
+| logprob-cascade(mean_logprob>=-0.361) | 53.6% | 0.000125 | 1309 | 4160 | 8388 | 13.29 | 75/0/25 | 25.1% | 9.7% |
+| logprob-cascade(mean_logprob>=-0.196) | 65.5% | 0.000307 | 1611 | 4709 | 8388 | 13.29 | 49/0/51 | 50.5% | 25.2% |
+| logprob-cascade(mean_logprob>=-0.103) | 79.0% | 0.000579 | 2024 | 6285 | 8707 | 13.29 | 25/0/75 | 75.3% | 42.7% |
+| complexity-router (LiteLLM-style, re-impl.) | 55.1% | 0.000238 | 2375 | 9381 | 23100 | 25.24 | 52/31/17 | 0.0% | 0.0% |
+| feature-router(p>=0.5) | 68.9% | 0.000565 | 1150 | 2921 | 5611 | 3.78 | 40/0/60 | 0.0% | 0.0% |
+
+# Verification traces: 7B prefill verifier scoring the 1.5B answer
+
+For every traced prompt the medium tier (Qwen2.5-7B, 4-bit) scored the small tier's answer in one teacher-forced prefill pass (no decoding). AUROC = probability that a correct small answer gets a higher score than a wrong one (0.5 = no signal).
+
+Scorable prompts with a verification trace: 267
+
+| source | n | small_acc | AUROC verifier mean_lp | AUROC small self mean_lp | verify time ms (mean) | 7B generate time ms (mean) | verify J (est.) |
+|---|---|---|---|---|---|---|---|
+| arc_easy | 62 | 72.6% | 0.915 | 0.775 | 972 | 1215 | 12.15 |
+| bigcodebench | 29 | 3.4% | 0.857 | 0.571 | 2742 | 10758 | 34.28 |
+| gsm8k | 32 | 43.8% | 0.591 | 0.587 | 2705 | 13944 | 33.82 |
+| humaneval | 20 | 65.0% | 1.000 | 0.923 | 2183 | 5791 | 27.29 |
+| mmlu | 56 | 41.1% | 0.968 | 0.660 | 1313 | 1584 | 16.41 |
+| mmlu_pro | 68 | 20.6% | 0.840 | 0.837 | 2019 | 2020 | 25.23 |
+| ALL | 267 | 41.2% | 0.818 | 0.755 | 1801 | 4402 | 22.51 |
+
+Reading: the verifier is useful for P5 (Phase 3) only where its AUROC is clearly above 0.5 AND one verification pass is much cheaper than generating with the bigger model. For one-token multiple-choice answers, a prefill pass costs about as much as 7B generation, so the saving can only come from long-answer sources (math, code).

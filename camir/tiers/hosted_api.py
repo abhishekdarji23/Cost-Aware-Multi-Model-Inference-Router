@@ -73,6 +73,8 @@ class HostedAPITier(BaseTier):
         else:
             self._model_id = "accounts/fireworks/models/qwen3p8-max"
 
+        # e.g. "none" turns off the thinking phase of reasoning models (Fireworks Qwen3.x / DeepSeek)
+        self.reasoning_effort: Optional[str] = os.getenv("HOSTED_REASONING_EFFORT") or None
         self._client: Optional[OpenAI] = None
 
     @property
@@ -83,9 +85,17 @@ class HostedAPITier(BaseTier):
     def model_id(self) -> str:
         return self._model_id
 
+    quantization = "provider"
+    backend_name = "openai_compatible"
+    hardware_profile = "cloud"
+
     @property
     def is_mock(self) -> bool:
         return False
+
+    @property
+    def has_api_key(self) -> bool:
+        return bool(self._api_key)
 
     @property
     def base_url(self) -> Optional[str]:
@@ -124,6 +134,7 @@ class HostedAPITier(BaseTier):
             messages.append({"role": "system", "content": system_prompt})
         messages.append({"role": "user", "content": prompt})
 
+        extra = {"reasoning_effort": self.reasoning_effort} if self.reasoning_effort else {}
         t0 = time.perf_counter()
         try:
             # First attempt with logprobs and top_logprobs
@@ -134,6 +145,7 @@ class HostedAPITier(BaseTier):
                     max_tokens=max_tokens,
                     temperature=temperature,
                     seed=seed,
+                    **extra,
                     logprobs=True,
                     top_logprobs=2,
                 )
@@ -146,6 +158,7 @@ class HostedAPITier(BaseTier):
                         max_tokens=max_tokens,
                         temperature=temperature,
                         seed=seed,
+                    **extra,
                     )
                 else:
                     raise param_err
@@ -153,8 +166,8 @@ class HostedAPITier(BaseTier):
             t_total_s = time.perf_counter() - t0
 
             choice = response.choices[0]
-            # Handle reasoning models where output may be in content or reasoning_content
-            output_text = (choice.message.content or getattr(choice.message, "reasoning_content", "") or "").strip()
+            # Only the final answer counts; reasoning text (if any) is never used as the answer.
+            output_text = (choice.message.content or "").strip()
             finish_reason = choice.finish_reason or "stop"
             usage = response.usage
 
@@ -184,18 +197,17 @@ class HostedAPITier(BaseTier):
                         )
                     )
 
-            # Approximation of TTFT for hosted API (typically 60-70% of total latency is prefill + queue)
-            t_ttft_s = t_total_s * 0.65
-            t_decode_s = max(0.0, t_total_s - t_ttft_s)
-
+            # Non-streaming call: only end-to-end latency is observable. TTFT is NOT measured
+            # (recorded as equal to total and flagged ttft_measured=False); no split is invented.
             timing = compute_timing_breakdown(
                 t_load_s=0.0,
-                t_prefill_s=t_ttft_s,
-                t_ttft_s=t_ttft_s,
-                t_decode_s=t_decode_s,
+                t_prefill_s=t_total_s,
+                t_ttft_s=t_total_s,
+                t_decode_s=0.0,
                 output_tokens=output_tokens,
-                cache_disabled=True,
-                thermal_state="nominal",
+                cache_disabled=True,  # provider-side prompt caching cannot be controlled; noted in report
+                thermal_state="n/a",
+                ttft_measured=False,
             )
 
             return TierResult(
@@ -207,7 +219,7 @@ class HostedAPITier(BaseTier):
                 timing=timing,
                 model_id=self._model_id,
                 finish_reason=finish_reason,
-                energy_j=0.0,  # Hosted API does not consume local battery energy
+                energy_j=None,  # no energy telemetry for a remote provider
                 energy_method="none",
                 hardware_profile="cloud",
                 raw_response_metadata={"hosted": True, "provider_id": getattr(response, "id", "live")},
@@ -215,5 +227,9 @@ class HostedAPITier(BaseTier):
 
         except Exception as e:
             # Raise exception immediately: mock mode has been eliminated
-            raise RuntimeError(f"Hosted API call to {self._model_id} failed: {e}") from e
+            hint = ""
+            if "404" in str(e) or "not found" in str(e).lower():
+                hint = (" -> this model is not available to your API key. Run `make hosted-models` to list "
+                        "the models you can call, and set HOSTED_MODEL_ID in .env to one of them.")
+            raise RuntimeError(f"Hosted API call to {self._model_id} failed: {e}{hint}") from e
 

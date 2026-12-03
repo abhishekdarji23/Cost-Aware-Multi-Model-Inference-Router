@@ -1,0 +1,81 @@
+[92m─────────────────────────────────────────────────── [0m[1;36mCAMIR Phase [0m[1;36m1[0m[1;36m smoke pipeline [0m[1;36m([0m[1;36mMOCK[0m[1;36m)[0m[92m ────────────────────────────────────────────────────[0m
+[1;36m20[0m prompts | Apple M4 [1m([0m[1;36m10[0m cores, [1;36m16.[0m0GB[1m)[0m | thermal nominal
+[33msmall[0m=[35mmock[0m/small | [33mmedium[0m=[35mmock[0m/medium | mock tiers
+[3m                                                             Smoke trace rows                                                              [0m
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━┓
+┃[1m [0m[1mprompt                    [0m[1m [0m┃[1m [0m[1mdataset     [0m[1m [0m┃[1m [0m[1mtier  [0m[1m [0m┃[1m [0m[1mtok in/out[0m[1m [0m┃[1m [0m[1mmean lp[0m[1m [0m┃[1m [0m[1mans lp[0m[1m [0m┃[1m [0m[1mTTFT ms[0m[1m [0m┃[1m [0m[1mtotal ms[0m[1m [0m┃[1m [0m[1menergy J[0m[1m [0m┃[1m [0m[1m$       [0m[1m [0m┃[1m [0m[1mscore  [0m[1m [0m┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━┩
+│ mmlu_professional_medicine │ mmlu         │ small  │ 149/4      │ -1.200  │ -1.200 │ 6       │ 20       │ none     │ 0.000000 │ correct │
+│ mmlu_professional_medicine │ mmlu         │ medium │ 149/4      │ -1.200  │ -1.200 │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ mmlu_professional_medicine │ mmlu         │ large  │ 149/4      │ -1.200  │ -1.200 │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ mmlu_anatomy_0202          │ mmlu         │ small  │ 45/4       │ -1.200  │ -1.200 │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ mmlu_anatomy_0202          │ mmlu         │ medium │ 45/4       │ -0.050  │ -0.050 │ 24      │ 80       │ none     │ 0.000000 │ correct │
+│ mmlu_anatomy_0202          │ mmlu         │ large  │ 45/4       │ -0.050  │ -0.050 │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ arc_Mercury_402634         │ arc_easy     │ small  │ 25/4       │ -0.050  │ -0.050 │ 6       │ 20       │ none     │ 0.000000 │ correct │
+│ arc_Mercury_402634         │ arc_easy     │ medium │ 25/4       │ -0.050  │ -0.050 │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ arc_Mercury_402634         │ arc_easy     │ large  │ 25/4       │ -0.050  │ -0.050 │ 15      │ 50       │ none     │ 0.000000 │ correct │
+│ arc_VASoL_2010_3_20        │ arc_easy     │ small  │ 22/4       │ -1.200  │ -1.200 │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ arc_VASoL_2010_3_20        │ arc_easy     │ medium │ 22/4       │ -0.050  │ -0.050 │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ arc_VASoL_2010_3_20        │ arc_easy     │ large  │ 22/4       │ -0.050  │ -0.050 │ 15      │ 50       │ none     │ 0.000000 │ correct │
+│ gsm8k_0671                 │ gsm8k        │ small  │ 70/4       │ -0.050  │ -      │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ gsm8k_0671                 │ gsm8k        │ medium │ 70/4       │ -0.050  │ -      │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ gsm8k_0671                 │ gsm8k        │ large  │ 70/4       │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ gsm8k_0101                 │ gsm8k        │ small  │ 81/4       │ -1.200  │ -      │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ gsm8k_0101                 │ gsm8k        │ medium │ 81/4       │ -0.050  │ -      │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ gsm8k_0101                 │ gsm8k        │ large  │ 81/4       │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ humaneval_HumanEval_137    │ humaneval    │ small  │ 68/4       │ -1.200  │ -      │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ humaneval_HumanEval_137    │ humaneval    │ medium │ 68/4       │ -0.050  │ -      │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ humaneval_HumanEval_137    │ humaneval    │ large  │ 68/4       │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ humaneval_HumanEval_37     │ humaneval    │ small  │ 62/4       │ -1.200  │ -      │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ humaneval_HumanEval_37     │ humaneval    │ medium │ 62/4       │ -1.200  │ -      │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ humaneval_HumanEval_37     │ humaneval    │ large  │ 62/4       │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ mmlu_pro_007574            │ mmlu_pro     │ small  │ 180/4      │ -0.050  │ -0.050 │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ mmlu_pro_007574            │ mmlu_pro     │ medium │ 180/4      │ -0.050  │ -0.050 │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ mmlu_pro_007574            │ mmlu_pro     │ large  │ 180/4      │ -0.050  │ -0.050 │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ mmlu_pro_009274            │ mmlu_pro     │ small  │ 110/4      │ -1.200  │ -1.200 │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ mmlu_pro_009274            │ mmlu_pro     │ medium │ 110/4      │ -0.050  │ -0.050 │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ mmlu_pro_009274            │ mmlu_pro     │ large  │ 110/4      │ -0.050  │ -0.050 │ 15      │ 50       │ none     │ 0.000000 │ correct │
+│ wildchat_00150             │ wildchat     │ small  │ 555/4      │ -1.200  │ -      │ 6       │ 20       │ none     │ 0.000000 │ n/a     │
+│ wildchat_00150             │ wildchat     │ medium │ 555/4      │ -0.050  │ -      │ 24      │ 80       │ none     │ 0.000000 │ n/a     │
+│ wildchat_00150             │ wildchat     │ large  │ 555/4      │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ n/a     │
+│ wildchat_00237             │ wildchat     │ small  │ 27/4       │ -1.200  │ -      │ 6       │ 20       │ none     │ 0.000000 │ n/a     │
+│ wildchat_00237             │ wildchat     │ medium │ 27/4       │ -0.050  │ -      │ 24      │ 80       │ none     │ 0.000000 │ n/a     │
+│ wildchat_00237             │ wildchat     │ large  │ 27/4       │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ n/a     │
+│ bigcodebench_BigCodeBench_ │ bigcodebench │ small  │ 94/4       │ -1.200  │ -      │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ bigcodebench_BigCodeBench_ │ bigcodebench │ medium │ 94/4       │ -0.050  │ -      │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ bigcodebench_BigCodeBench_ │ bigcodebench │ large  │ 94/4       │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ bigcodebench_BigCodeBench_ │ bigcodebench │ small  │ 94/4       │ -0.050  │ -      │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ bigcodebench_BigCodeBench_ │ bigcodebench │ medium │ 94/4       │ -0.050  │ -      │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ bigcodebench_BigCodeBench_ │ bigcodebench │ large  │ 94/4       │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ ifeval_0033                │ ifeval       │ small  │ 57/4       │ -0.050  │ -      │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ ifeval_0033                │ ifeval       │ medium │ 57/4       │ -0.050  │ -      │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ ifeval_0033                │ ifeval       │ large  │ 57/4       │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ ifeval_0092                │ ifeval       │ small  │ 47/4       │ -0.050  │ -      │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ ifeval_0092                │ ifeval       │ medium │ 47/4       │ -0.050  │ -      │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ ifeval_0092                │ ifeval       │ large  │ 47/4       │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ arc_MCAS_1999_8_10         │ arc_easy     │ small  │ 24/4       │ -0.050  │ -0.050 │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ arc_MCAS_1999_8_10         │ arc_easy     │ medium │ 24/4       │ -0.050  │ -0.050 │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ arc_MCAS_1999_8_10         │ arc_easy     │ large  │ 24/4       │ -0.050  │ -0.050 │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ mmlu_professional_accounti │ mmlu         │ small  │ 54/4       │ -0.050  │ -0.050 │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ mmlu_professional_accounti │ mmlu         │ medium │ 54/4       │ -0.050  │ -0.050 │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ mmlu_professional_accounti │ mmlu         │ large  │ 54/4       │ -0.050  │ -0.050 │ 15      │ 50       │ none     │ 0.000000 │ correct │
+│ gsm8k_0994                 │ gsm8k        │ small  │ 88/4       │ -0.050  │ -      │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ gsm8k_0994                 │ gsm8k        │ medium │ 88/4       │ -0.050  │ -      │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ gsm8k_0994                 │ gsm8k        │ large  │ 88/4       │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+│ humaneval_HumanEval_66     │ humaneval    │ small  │ 43/4       │ -1.200  │ -      │ 6       │ 20       │ none     │ 0.000000 │ wrong   │
+│ humaneval_HumanEval_66     │ humaneval    │ medium │ 43/4       │ -1.200  │ -      │ 24      │ 80       │ none     │ 0.000000 │ wrong   │
+│ humaneval_HumanEval_66     │ humaneval    │ large  │ 43/4       │ -0.050  │ -      │ 15      │ 50       │ none     │ 0.000000 │ wrong   │
+└────────────────────────────┴──────────────┴────────┴────────────┴─────────┴────────┴─────────┴──────────┴──────────┴──────────┴─────────┘
+
+Mode: MOCK [1m([0mno models, no key[1m)[0m
+Tiers: [33msmall[0m=[35mmock[0m/small, [33mmedium[0m=[35mmock[0m/medium; mock tiers
+Prompts: [1;36m20[0m
+Trace rows validated against TraceRow contract: [1;36m60[0m
+New rows this run: [1;36m60[0m; served from cache: [1;36m0[0m
+Verification rows [1m([0mmedium scores small, prefill only[1m)[0m: [1;36m20[0m
+Scorable answers: [1;36m54[0m; correct: [1;36m7[0m
+SQLite: traces/smoke_mock_traces.sqlite [1m([0m[1;36m60[0m rows[1m)[0m; Parquet: traces/smoke_mock_traces.parquet
+Energy: estimated [1m([0m[1;36m12.5[0m W x time[1m)[0m on local rows; none on hosted/mock rows.
+TTFT marked * = not measured [1m([0mnon-streaming hosted call[1m)[0m.
+
+[1;32mSmoke pipeline OK[0m -> checkpoints/phase_1/outputs/smoke_mock_summary.txt

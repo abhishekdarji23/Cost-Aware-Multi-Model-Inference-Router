@@ -1,12 +1,12 @@
 """Generate Phase 2 augmented corpus with group-aware splitting.
 
 Builds:
-1. Perturbed twins (typos, casing/punct, filler) for all 10 benchmark sources.
+1. Perturbed twins (typos, casing/punct, filler) for ~300 sampled base prompts.
    Invariants are respected per dataset type:
    - MC prompts (arc_easy, mmlu, mmlu_pro): perturb question stem only, keep choices verbatim.
    - Math prompts (gsm8k, math_500):        perturb prose only, keep all digits intact.
    - Code prompts (humaneval, bigcodebench): perturb docstring only, keep def/tests intact.
-   - Open-ended (wildchat, bfcl, ifeval):   perturb prose freeform.
+   - WildChat gets no twins; IFEval is held out entirely.
 2. Group-aware splits: clean prompt + noisy twins share a group_id.
    Mathematical zero-leakage guarantee: no group_id appears in two splits.
 3. Held-out source (IFEval) reserved strictly for E8 dataset-shift experiment.
@@ -34,8 +34,8 @@ console = Console(force_terminal=True)
 DATA_DIR = Path("data")
 
 # Datasets that should NOT have noisy twins generated
-# (pairwise-judge and tool-use rows are already freeform; twins add little signal)
-_NO_TWIN_DATASETS: Set[str] = {"wildchat", "bfcl"}
+# (open-ended chat rows have no ground truth to inherit; twins add little signal)
+_NO_TWIN_DATASETS: Set[str] = {"wildchat"}
 
 # Datasets reserved as held-out for E8 (not included in train/cal/test groups)
 _HELDOUT_DATASETS: Set[str] = {"ifeval"}
@@ -57,7 +57,7 @@ def save_jsonl(items: List[Dict], path: Path):
 
 def main():
     print("\n" + "─" * 70, flush=True)
-    print("  CAMIR Phase 2: Data Pipeline — All 10 Sources + Group-Aware Splitting", flush=True)
+    print("  CAMIR Phase 2: Data Pipeline — Noisy Twins + Group-Aware Stratified Splitting", flush=True)
     print("─" * 70 + "\n", flush=True)
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -68,7 +68,8 @@ def main():
     cal_raw   = load_jsonl(DATA_DIR / "calibration.jsonl")
     test_raw  = load_jsonl(DATA_DIR / "test.jsonl")
 
-    all_clean = train_raw + cal_raw + test_raw
+    smoke_ids = {it["prompt_id"] for it in load_jsonl(DATA_DIR / "smoke_20.jsonl")}
+    all_clean = [it for it in train_raw + cal_raw + test_raw if it["prompt_id"] not in smoke_ids]
     if not all_clean:
         print("[ERROR] Clean corpus not found. Run `make data` first.", flush=True)
         return 1
@@ -94,7 +95,8 @@ def main():
         if it.get("dataset") not in _NO_TWIN_DATASETS
     ]
     rng = random.Random(42)
-    # Perturb up to 300 prompts (cap keeps this step fast)
+    candidates_for_twins.sort(key=lambda it: it["prompt_id"])  # input-order independent
+    # Perturb up to 300 base prompts (Coding Plan v3: ~300 base prompts -> ~900 twins)
     max_to_perturb = min(300, len(candidates_for_twins))
     sample_to_perturb = rng.sample(candidates_for_twins, max_to_perturb)
 
@@ -120,18 +122,25 @@ def main():
         grouped_items.setdefault(gid, []).append(twin)
 
     # ─────────────────────────────────────────────────────────────────────────
-    # Stratified group-aware split: 60% Train / 20% Cal / 20% Test
+    # Group-aware split, stratified by source: 60% Train / 20% Cal / 20% Test.
+    # Groups are split *within each dataset*, so every source appears in every
+    # split in roughly the same proportion, and a clean prompt and its noisy
+    # twins (same group_id) always land in the same split.
     # ─────────────────────────────────────────────────────────────────────────
-    groups_list = list(grouped_items.keys())
-    rng.shuffle(groups_list)
+    groups_by_ds: Dict[str, List[str]] = {}
+    for gid, items in grouped_items.items():
+        groups_by_ds.setdefault(items[0]["dataset"], []).append(gid)
 
-    n_groups = len(groups_list)
-    n_train = int(n_groups * 0.60)
-    n_cal   = int(n_groups * 0.20)
-
-    train_groups = set(groups_list[:n_train])
-    cal_groups   = set(groups_list[n_train : n_train + n_cal])
-    test_groups  = set(groups_list[n_train + n_cal :])
+    train_groups: Set[str] = set()
+    cal_groups: Set[str] = set()
+    test_groups: Set[str] = set()
+    for ds in sorted(groups_by_ds):
+        gids = sorted(groups_by_ds[ds])
+        rng.shuffle(gids)
+        n_tr, n_ca = int(len(gids) * 0.60), int(len(gids) * 0.20)
+        train_groups.update(gids[:n_tr])
+        cal_groups.update(gids[n_tr : n_tr + n_ca])
+        test_groups.update(gids[n_tr + n_ca :])
 
     # Zero-leakage assertion
     assert train_groups.isdisjoint(cal_groups),  "Leakage: train ∩ cal groups!"

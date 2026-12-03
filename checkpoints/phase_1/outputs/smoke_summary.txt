@@ -1,22 +1,20 @@
 ================================================================================
 CAMIR PHASE 1 CHECKPOINT: SMOKE_SUMMARY
 ================================================================================
-Timestamp (UTC): 2026-10-29 08:35:02 UTC
+Timestamp (UTC): 2026-12-03 06:57:24 UTC
 Hardware:        Apple M4 (10 cores, 16.0GB)
 Thermal State:   nominal
 --------------------------------------------------------------------------------
 METADATA & PARAMETERS:
-  mock_local: False
-  skip_medium: False
-  max_prompts: 20
-  validated_rows: 54
+  mock: False
 ================================================================================
-Phase 1 Smoke Pipeline Execution Summary:
-- Prompts Processed: 18
-- Tiers Run: Small (Qwen-1.5B), Medium (Qwen-7B), Large (Qwen-72B)
-- Trace Rows Validated: 54/54
-- SQLite Database: /Users/abhishekdarji/MyDrive/CAMIR/traces/camir_traces.sqlite (54 total rows)
-- Parquet Export: /Users/abhishekdarji/MyDrive/CAMIR/traces/smoke_traces.parquet (54 rows)
-- Energy Accounting: Labeled estimated (12.5 W active power) across all local rows
-- Cache Status: Disabled across all inference calls
-- MC Answer Token Logprob: Recorded separately for ARC-Easy and MMLU
+Mode: REAL models
+Tiers: small=mlx-community/Qwen2.5-1.5B-Instruct-4bit, medium=mlx-community/Qwen2.5-7B-Instruct-4bit; large tier live: accounts/fireworks/models/qwen3p8-max
+Prompts: 20
+Trace rows validated against TraceRow contract: 60
+New rows this run: 0; served from cache: 60
+Verification rows (medium scores small, prefill only): 20
+Scorable answers: 51; correct: 40
+SQLite: traces/smoke_traces.sqlite (60 rows); Parquet: traces/smoke_traces.parquet
+Energy: estimated (12.5 W x time) on local rows; none on hosted/mock rows.
+TTFT marked * = not measured (non-streaming hosted call).
